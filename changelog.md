@@ -1,5 +1,12 @@
 # Changelog
 
+## [v1.0.48] - 2026-11-24
+
+### Added
+- Synchronize prompts, skills, AI scripts, and coding guidelines
+
+---
+
 ## [v1.0.47] - 2026-11-13
 
 ### Added
