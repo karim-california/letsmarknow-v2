@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "latest",
-    [string]$Repo = "alimtvnetwork/letsmarknow-v2",
+    [string]$Repo = "karim-california/letsmarknow-v2",
     [switch]$SkipLaunch
 )
 
