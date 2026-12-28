@@ -65,6 +65,10 @@ export default defineConfig(({ mode }) => {
       : { ...webInputs, ...extensionInputs };
 
   return {
+    // Web build is served by Laravel from public/webapp/ (the SPA shell is
+    // returned for /web/*), so its assets must resolve under /webapp/.
+    // Extension build keeps the default base (relative extension URLs).
+    base: isWeb ? "/webapp/" : undefined,
     server: {
       host: "::",
       port: 5173,

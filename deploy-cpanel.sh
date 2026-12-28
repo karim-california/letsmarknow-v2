@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build a cPanel deploy zip for the LetsMarkNow Laravel + Inertia server.
+# Build a cPanel deploy zip for the LetsMarkNow Laravel server + old web UI.
+# Visitors see the old src/web SPA at /web/* (/ redirects there); the
+# Inertia pages are no longer routed and are not built for deploy.
 #
 # Usage:
 #   ./deploy-cpanel.sh                      # FULLY AUTOMATED first deploy: auto-creates
@@ -7,7 +9,8 @@
 #                                           # token if missing, then build + zip
 #   ./deploy-cpanel.sh --auto-env           # regenerate automated SQLite server/.env
 #                                           # (old one backed up to server/.env.bak-<date>)
-#   ./deploy-cpanel.sh --skip-build         # zip only (vendor/ and public/build must exist)
+#   ./deploy-cpanel.sh --skip-build         # zip only (vendor/ and
+#                                           # server/public/webapp/index.html must exist)
 #   ./deploy-cpanel.sh --allow-example-env  # legacy: ship .env.example as .env (not automated)
 #   ./deploy-cpanel.sh --flat               # server contents at zip root (app/, public/,
 #                                           # vendor/, artisan, version.json, ...), no server/ prefix
@@ -24,19 +27,30 @@
 # Default output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root.
 # Unzipping it creates ONE folder, letsmarknow/, holding the complete app
 # (app/, public/, vendor/, artisan, .env, database/migrations, version.json,
-# public/build). Upload it to your cPanel home folder, extract it there,
+# public/webapp). Upload it to your cPanel home folder, extract it there,
 # and point the subdomain document root at letsmarknow/public. Pending
 # migrations run automatically on the first request - no Terminal step.
 # With --flat, the app contents sit at the zip root for the self-update
 # endpoint, which extracts them over the letsmarknow/ folder on the server.
 # The auto-deploy combination is: --flat --skip-env
 #
+# Build (unless --skip-build): composer install --no-dev in server/, then
+# the old web UI from the repo root - VITE_API_URL=/api/v1 npm run
+# build:web (same-origin API; the Google client id still comes from the
+# root .env as today) - and dist/web is copied into server/public/webapp/
+# (stale webapp cleaned first, manifest.json removed if present), so both
+# the manual letsmarknow/ zip and the --flat auto-deploy zip include
+# public/webapp/**. The server Inertia build (server npm run build) is
+# dropped: nothing served needs public/build any more.
+#
 # Excluded: node_modules, database/*.sqlite*, storage logs/cache/sessions
 # (plus compiled views, testing and inertia-devtools artifacts), tests, .git,
 # bootstrap/cache/*.php, .phpunit.result.cache, .env.* backups (except
 # .env.example), storage/app/deploy-auth.json (unless bootstrap auth is
-# included), server/.env.bak-* backups, and the public/storage symlink (recreate with
-# "php artisan storage:link" on the server if ever needed).
+# included), server/.env.bak-* backups, any stale public/build (old Inertia
+# assets, not shipped), public/webapp/manifest.json, and the public/storage
+# symlink (recreate with "php artisan storage:link" on the server if ever
+# needed).
 set -euo pipefail
 
 SKIP_BUILD=0
@@ -127,7 +141,7 @@ fail() {
 
 [ -d "$SERVER_DIR" ] || fail "server/ folder not found at $SERVER_DIR"
 [ -f "$SERVER_DIR/composer.json" ] || fail "server/composer.json not found - is this the letsmarknow-v2 repo root?"
-[ -f "$SERVER_DIR/package.json" ] || fail "server/package.json not found - is this the letsmarknow-v2 repo root?"
+[ -f "$SCRIPT_DIR/package.json" ] || fail "package.json not found at the repo root - is this the letsmarknow-v2 repo root? (the old web UI builds from there)"
 
 # --- Automated first-deploy setup -------------------------------------------
 # Plain "./deploy-cpanel.sh" does everything: production server/.env
@@ -197,7 +211,7 @@ APP_FAKER_LOCALE=en_US
 # Pending migrations run automatically on first request (no Terminal step).
 AUTO_MIGRATE=true
 
-# Default demo user seeded on first request, login page prefilled.
+# Default demo user seeded on first request, old web UI login (/web/login) prefilled.
 # PUBLIC default login: change its password or set false before real users.
 DEMO_USER_ENABLED=true
 
@@ -333,21 +347,45 @@ if [ "$SKIP_ENV" -eq 0 ] && [ "$ENV_IS_EXAMPLE" -eq 0 ]; then
 fi
 
 # --- Build ------------------------------------------------------------------
+# composer install for the Laravel server, then the OLD web UI (src/web)
+# from the repo root. The server Inertia build is dropped: visitors get
+# the old SPA at /web/* and nothing served needs public/build.
+WEBAPP_DIR="$SERVER_DIR/public/webapp"
 if [ "$SKIP_BUILD" -eq 0 ]; then
     echo "==> composer install --no-dev (in server/)"
     (cd "$SERVER_DIR" && composer install --no-dev --optimize-autoloader --no-interaction)
-    echo "==> npm build (in server/)"
-    if [ -f "$SERVER_DIR/package-lock.json" ]; then
-        (cd "$SERVER_DIR" && npm ci && npm run build)
-    else
-        (cd "$SERVER_DIR" && npm install && npm run build)
+    if [ ! -d "$SCRIPT_DIR/node_modules" ]; then
+        echo "==> root node_modules missing: installing root dependencies first"
+        if [ -f "$SCRIPT_DIR/package-lock.json" ]; then
+            (cd "$SCRIPT_DIR" && npm ci)
+        else
+            (cd "$SCRIPT_DIR" && npm install)
+        fi
     fi
+    # Same-origin API for the deployed SPA, whatever VITE_API_URL the root
+    # .env holds for the extension. Other root .env values (e.g. the
+    # Google client id) are still picked up by Vite as today.
+    echo "==> VITE_API_URL=/api/v1 npm run build:web (in repo root, old src/web UI)"
+    (cd "$SCRIPT_DIR" && VITE_API_URL=/api/v1 npm run build:web)
+    [ -f "$SCRIPT_DIR/dist/web/index.html" ] || fail "dist/web/index.html is missing after npm run build:web - the old web UI build did not produce dist/web."
+    echo "==> Copying dist/web into server/public/webapp/ (cleaning stale webapp first)"
+    rm -rf "$WEBAPP_DIR"
+    mkdir -p "$WEBAPP_DIR"
+    cp -R "$SCRIPT_DIR/dist/web/." "$WEBAPP_DIR/"
+    # Extension manifest must never ship in the web app (webCleanPlugin
+    # already removes it from dist/web; this is belt-and-braces).
+    rm -f "$WEBAPP_DIR/manifest.json"
 else
-    echo "==> --skip-build: not running composer install or npm build"
+    echo "==> --skip-build: not running composer install or the old web UI build"
 fi
 
 [ -f "$SERVER_DIR/vendor/autoload.php" ] || fail "server/vendor/autoload.php is missing. Run without --skip-build so composer install --no-dev runs first."
-[ -f "$SERVER_DIR/public/build/manifest.json" ] || fail "server/public/build/manifest.json is missing. Run without --skip-build so the frontend assets are built first."
+if [ ! -f "$WEBAPP_DIR/index.html" ]; then
+    if [ "$SKIP_BUILD" -eq 1 ]; then
+        fail "--skip-build: server/public/webapp/index.html is missing, so the zip would ship without the old web UI. Run without --skip-build so VITE_API_URL=/api/v1 npm run build:web runs and dist/web is copied into server/public/webapp/ first."
+    fi
+    fail "server/public/webapp/index.html is missing after the old web UI build/copy step."
+fi
 
 # --- Zip --------------------------------------------------------------------
 rm -f "$ZIP_PATH"
@@ -379,6 +417,8 @@ zip_with_zip_command() {
             -x "${ENTRY_PREFIX}.phpunit.result.cache" \
             -x "${ENTRY_PREFIX}.env" \
             -x "${ENTRY_PREFIX}.env.*" \
+            -x "${ENTRY_PREFIX}public/build/*" \
+            -x "${ENTRY_PREFIX}public/webapp/manifest.json" \
             -x "${ENTRY_PREFIX}public/storage" \
             -x "${ENTRY_PREFIX}public/storage/*"
         # Re-add placeholder .gitignore files so the storage/bootstrap
@@ -450,6 +490,10 @@ def excluded(rel):
     name = parts[-1]
     if rel == ".env" or rel == "public/storage" or rel.startswith("public/storage/"):
         return True  # .env is added explicitly from the chosen source
+    if rel == "public/build" or rel.startswith("public/build/"):
+        return True  # stale Inertia assets; visitors get public/webapp instead
+    if rel == "public/webapp/manifest.json":
+        return True  # extension manifest must never ship in the web app
     if rel == "storage/app/deploy-auth.json":
         return True  # added explicitly only with --include-bootstrap-auth
     if rel.startswith(".env.") and rel != ".env.example":
@@ -536,7 +580,11 @@ if [ "$FLAT" -eq 1 ]; then
         echo "     already on the server stays untouched. Feed it to the"
         echo "     self-update endpoint (scripts/auto-deploy.sh does that), or"
         echo "     upload it in cPanel File Manager into the letsmarknow/"
-        echo "     folder and extract it there."
+        echo "     folder and extract it there. The endpoint preserves .env,"
+        echo "     storage/ and SQLite, and extracts public/webapp/ over the"
+        echo "     live one; stale hashed webapp assets may remain (the"
+        echo "     endpoint cannot delete files) - harmless, the new"
+        echo "     index.html references the new hashes."
     else
         echo "  1. Upload $ZIP_NAME in cPanel File Manager into the letsmarknow/"
         echo "     folder, then extract it there (document root: letsmarknow/public)."
@@ -556,7 +604,8 @@ else
     echo "     and migrations run automatically on the first request."
     echo "     No MySQL creation, no .env editing, no Terminal step."
 fi
-echo "  Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
+echo "  Check https://letsmarknow.riseup-asia.co/ (redirects to the old web UI"
+echo "  at /web/*) and /api/v1/health"
 echo ""
 echo "**********************************************************************"
 if [ "$SKIP_ENV" -eq 1 ] && [ "$INCLUDE_BOOTSTRAP_AUTH" -eq 0 ]; then

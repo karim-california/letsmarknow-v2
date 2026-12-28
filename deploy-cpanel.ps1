@@ -1,4 +1,6 @@
-# Build a cPanel deploy zip for the LetsMarkNow Laravel + Inertia server.
+# Build a cPanel deploy zip for the LetsMarkNow Laravel server + old web UI.
+# Visitors see the old src/web SPA at /web/* (/ redirects there); the
+# Inertia pages are no longer routed and are not built for deploy.
 #
 # Usage (Windows PowerShell 5.1):
 #   .\deploy-cpanel.ps1                      # FULLY AUTOMATED first deploy: auto-creates
@@ -6,7 +8,8 @@
 #                                            # token if missing, then build + zip
 #   .\deploy-cpanel.ps1 -AutoEnv             # regenerate automated SQLite server\.env
 #                                            # (old one backed up to server\.env.bak-<date>)
-#   .\deploy-cpanel.ps1 -SkipBuild           # zip only (vendor\ and public\build must exist)
+#   .\deploy-cpanel.ps1 -SkipBuild           # zip only (vendor\ and
+#                                            # server\public\webapp\index.html must exist)
 #   .\deploy-cpanel.ps1 -AllowExampleEnv     # legacy: ship .env.example as .env (not automated)
 #   .\deploy-cpanel.ps1 -Flat                # server contents at zip root (app/, public/,
 #                                            # vendor/, artisan, version.json, ...), no server/ prefix
@@ -23,18 +26,28 @@
 # Default output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root.
 # Unzipping it creates ONE folder, letsmarknow/, holding the complete app
 # (app/, public/, vendor/, artisan, .env, database/migrations, version.json,
-# public/build). Upload it to your cPanel home folder, extract it there,
+# public/webapp). Upload it to your cPanel home folder, extract it there,
 # and point the subdomain document root at letsmarknow/public. Pending
 # migrations run automatically on the first request - no Terminal step.
 # With -Flat, the app contents sit at the zip root for the self-update
 # endpoint, which extracts them over the letsmarknow/ folder on the server.
 # The auto-deploy combination is: -Flat -SkipEnv
 #
+# Build (unless -SkipBuild): composer install --no-dev in server\, then
+# the old web UI from the repo root - VITE_API_URL=/api/v1 npm run
+# build:web (same-origin API; the Google client id still comes from the
+# root .env as today) - and dist\web is copied into server\public\webapp\
+# (stale webapp cleaned first, manifest.json removed if present), so both
+# the manual letsmarknow/ zip and the -Flat auto-deploy zip include
+# public/webapp/**. The server Inertia build (server npm run build) is
+# dropped: nothing served needs public\build any more.
+#
 # Excluded: node_modules, database\*.sqlite*, storage logs/cache/sessions
 # (plus compiled views, testing and inertia-devtools artifacts), tests, .git,
 # bootstrap\cache\*.php, .phpunit.result.cache, .env.* backups (except
 # .env.example), storage\app\deploy-auth.json (unless bootstrap auth is
-# included), and the public\storage link (recreate with
+# included), any stale public\build (old Inertia assets, not shipped),
+# public\webapp\manifest.json, and the public\storage link (recreate with
 # "php artisan storage:link" on the server if ever needed).
 # This file must stay pure ASCII (PowerShell 5.1 reads it as ANSI).
 #
@@ -97,8 +110,8 @@ if (-not (Test-Path -LiteralPath $ServerDir -PathType Container)) {
 if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'composer.json'))) {
     Fail "server\composer.json not found - is this the letsmarknow-v2 repo root?"
 }
-if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'package.json'))) {
-    Fail "server\package.json not found - is this the letsmarknow-v2 repo root?"
+if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'package.json'))) {
+    Fail "package.json not found at the repo root - is this the letsmarknow-v2 repo root? (the old web UI builds from there)"
 }
 
 # --- Automated first-deploy setup -------------------------------------------
@@ -159,7 +172,7 @@ function New-AutomatedEnv {
         '# Pending migrations run automatically on first request (no Terminal step).'
         'AUTO_MIGRATE=true'
         ''
-        '# Default demo user seeded on first request, login page prefilled.'
+        '# Default demo user seeded on first request, old web UI login (/web/login) prefilled.'
         '# PUBLIC default login: change its password or set false before real users.'
         'DEMO_USER_ENABLED=true'
         ''
@@ -309,36 +322,86 @@ if (-not $SkipEnv -and -not $EnvIsExample) {
 }
 
 # --- Build ------------------------------------------------------------------
-function Invoke-Checked([string]$FileName, [string[]]$Arguments) {
-    Write-Host "==> $FileName $($Arguments -join ' ') (in server\)"
+# composer install for the Laravel server, then the OLD web UI (src/web)
+# from the repo root. The server Inertia build is dropped: visitors get
+# the old SPA at /web/* and nothing served needs public\build.
+function Invoke-Checked([string]$FileName, [string[]]$Arguments, [string]$Where) {
+    Write-Host "==> $FileName $($Arguments -join ' ') (in $Where)"
     & $FileName @Arguments
     if ($LASTEXITCODE -ne 0) {
         Fail "$FileName $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
     }
 }
 
+$WebAppDir = Join-Path $ServerDir 'public\webapp'
 if (-not $SkipBuild) {
     Push-Location $ServerDir
     try {
-        Invoke-Checked 'composer' @('install', '--no-dev', '--optimize-autoloader', '--no-interaction')
-        if (Test-Path -LiteralPath (Join-Path $ServerDir 'package-lock.json')) {
-            Invoke-Checked 'npm' @('ci')
-        } else {
-            Invoke-Checked 'npm' @('install')
-        }
-        Invoke-Checked 'npm' @('run', 'build')
+        Invoke-Checked 'composer' @('install', '--no-dev', '--optimize-autoloader', '--no-interaction') 'server\'
     } finally {
         Pop-Location
     }
+    Push-Location $RepoRoot
+    try {
+        if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'node_modules') -PathType Container)) {
+            Write-Host "==> root node_modules missing: installing root dependencies first"
+            if (Test-Path -LiteralPath (Join-Path $RepoRoot 'package-lock.json')) {
+                Invoke-Checked 'npm' @('ci') 'repo root'
+            } else {
+                Invoke-Checked 'npm' @('install') 'repo root'
+            }
+        }
+        # Same-origin API for the deployed SPA, whatever VITE_API_URL the
+        # root .env holds for the extension. Other root .env values (e.g.
+        # the Google client id) are still picked up by Vite as today.
+        Write-Host "==> VITE_API_URL=/api/v1 npm run build:web (in repo root, old src/web UI)"
+        $previousViteApiUrl = $env:VITE_API_URL
+        $env:VITE_API_URL = '/api/v1'
+        try {
+            & npm run build:web
+            if ($LASTEXITCODE -ne 0) {
+                Fail "npm run build:web failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            if ($null -eq $previousViteApiUrl) {
+                Remove-Item Env:\VITE_API_URL -ErrorAction SilentlyContinue
+            } else {
+                $env:VITE_API_URL = $previousViteApiUrl
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+    $DistWebDir = Join-Path $RepoRoot 'dist\web'
+    if (-not (Test-Path -LiteralPath (Join-Path $DistWebDir 'index.html'))) {
+        Fail "dist\web\index.html is missing after npm run build:web - the old web UI build did not produce dist\web."
+    }
+    Write-Host "==> Copying dist\web into server\public\webapp\ (cleaning stale webapp first)"
+    if (Test-Path -LiteralPath $WebAppDir) {
+        Remove-Item -LiteralPath $WebAppDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $WebAppDir -Force | Out-Null
+    foreach ($item in (Get-ChildItem -LiteralPath $DistWebDir -Force)) {
+        Copy-Item -LiteralPath $item.FullName -Destination $WebAppDir -Recurse -Force
+    }
+    # Extension manifest must never ship in the web app (webCleanPlugin
+    # already removes it from dist\web; this is belt-and-braces).
+    $webAppManifest = Join-Path $WebAppDir 'manifest.json'
+    if (Test-Path -LiteralPath $webAppManifest) {
+        Remove-Item -LiteralPath $webAppManifest -Force
+    }
 } else {
-    Write-Host "==> -SkipBuild: not running composer install or npm build"
+    Write-Host "==> -SkipBuild: not running composer install or the old web UI build"
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'vendor\autoload.php'))) {
     Fail "server\vendor\autoload.php is missing. Run without -SkipBuild so composer install --no-dev runs first."
 }
-if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'public\build\manifest.json'))) {
-    Fail "server\public\build\manifest.json is missing. Run without -SkipBuild so the frontend assets are built first."
+if (-not (Test-Path -LiteralPath (Join-Path $WebAppDir 'index.html'))) {
+    if ($SkipBuild) {
+        Fail "-SkipBuild: server\public\webapp\index.html is missing, so the zip would ship without the old web UI. Run without -SkipBuild so VITE_API_URL=/api/v1 npm run build:web runs and dist\web is copied into server\public\webapp\ first."
+    }
+    Fail "server\public\webapp\index.html is missing after the old web UI build/copy step."
 }
 
 # --- Collect files to zip ---------------------------------------------------
@@ -356,6 +419,8 @@ function Test-Excluded([string]$RelPath) {
     $name = $RelPath.Split('/')[-1]
     if ($RelPath -eq '.env') { return $true }  # added explicitly from the chosen source
     if ($RelPath -eq 'storage/app/deploy-auth.json') { return $true }  # added explicitly only with -IncludeBootstrapAuth
+    if ($RelPath -eq 'public/build' -or $RelPath.StartsWith('public/build/')) { return $true }  # stale Inertia assets; visitors get public/webapp instead
+    if ($RelPath -eq 'public/webapp/manifest.json') { return $true }  # extension manifest must never ship in the web app
     if ($RelPath -eq 'public/storage' -or $RelPath.StartsWith('public/storage/')) { return $true }
     if ($RelPath.StartsWith('.env.') -and $RelPath -ne '.env.example') { return $true }
     if ($RelPath -eq '.phpunit.result.cache') { return $true }
@@ -449,7 +514,11 @@ if ($Flat) {
         Write-Host "     already on the server stays untouched. Feed it to the"
         Write-Host "     self-update endpoint (scripts\auto-deploy.ps1 does that), or"
         Write-Host "     upload it in cPanel File Manager into the letsmarknow/"
-        Write-Host "     folder and extract it there."
+        Write-Host "     folder and extract it there. The endpoint preserves .env,"
+        Write-Host "     storage/ and SQLite, and extracts public/webapp/ over the"
+        Write-Host "     live one; stale hashed webapp assets may remain (the"
+        Write-Host "     endpoint cannot delete files) - harmless, the new"
+        Write-Host "     index.html references the new hashes."
     } else {
         Write-Host "  1. Upload $ZipName in cPanel File Manager into the letsmarknow/"
         Write-Host "     folder, then extract it there (document root: letsmarknow/public)."
@@ -469,7 +538,8 @@ if ($Flat) {
     Write-Host "     and migrations run automatically on the first request."
     Write-Host "     No MySQL creation, no .env editing, no Terminal step."
 }
-Write-Host "  Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
+Write-Host "  Check https://letsmarknow.riseup-asia.co/ (redirects to the old web UI"
+Write-Host "  at /web/*) and /api/v1/health"
 Write-Host ""
 Write-Host "**********************************************************************" -ForegroundColor Yellow
 if ($SkipEnv -and -not $IncludeBootstrapAuth) {

@@ -67,6 +67,14 @@ import {
   redeemLifetimeLicense,
   stackLifetimeLicense,
   fetchInvoicePdfMetadata,
+  fetchNextQueue,
+  addToNextQueue,
+  updateNextQueueItem,
+  removeNextQueueItem,
+  clearCompletedNextQueue,
+  uploadImport,
+  fetchImportPreview,
+  commitImport,
 } from "./workspaceApiClient";
 import { api } from "./apiClient";
 
@@ -468,17 +476,17 @@ describe("workspaceApiClient", () => {
     expect(api.patch).toHaveBeenCalledWith("/account", { name: "User Updated" });
   });
 
-  it("fetchBackendAccountPreferences calls api.get /account/preferences", async () => {
+  it("fetchBackendAccountPreferences calls api.get /account (Laravel preferences)", async () => {
     vi.spyOn(api, "get").mockResolvedValueOnce({
       data: { preferences: { theme: "dark" }, updated_at: "2026-04-20T08:00:00Z" },
     });
 
     const res = await fetchBackendAccountPreferences();
     expect(res.preferences.theme).toBe("dark");
-    expect(api.get).toHaveBeenCalledWith("/account/preferences");
+    expect(api.get).toHaveBeenCalledWith("/account");
   });
 
-  it("updateBackendAccountPreferences calls api.patch /account/preferences with If-Match", async () => {
+  it("updateBackendAccountPreferences calls api.patch /account with {preferences} and If-Match", async () => {
     vi.spyOn(api, "patch").mockResolvedValueOnce({
       data: { preferences: { theme: "light" }, updated_at: "2026-04-20T08:05:00Z" },
     });
@@ -486,22 +494,23 @@ describe("workspaceApiClient", () => {
     const res = await updateBackendAccountPreferences({ theme: "light" }, "2026-04-20T08:00:00Z");
     expect(res.preferences.theme).toBe("light");
     expect(api.patch).toHaveBeenCalledWith(
-      "/account/preferences",
-      { theme: "light" },
-      { headers: { "If-Match": "2026-04-20T08:00:00Z" } }
+      "/account",
+      { preferences: { theme: "light" } },
+      { "If-Match": "2026-04-20T08:00:00Z" }
     );
   });
 
-  it("changeBackendPassword calls api.post /auth/password/change", async () => {
+  it("changeBackendPassword calls api.post /account/password (Laravel)", async () => {
     vi.spyOn(api, "post").mockResolvedValueOnce({});
 
     await changeBackendPassword({
       current_password: "oldPass",
       new_password: "newPass123!",
     });
-    expect(api.post).toHaveBeenCalledWith("/auth/password/change", {
+    expect(api.post).toHaveBeenCalledWith("/account/password", {
       current_password: "oldPass",
-      new_password: "newPass123!",
+      password: "newPass123!",
+      password_confirmation: "newPass123!",
     });
   });
 
@@ -558,9 +567,7 @@ describe("workspaceApiClient", () => {
 
     const res = await listBackendJobs({ kind: "link_health", status: "succeeded", limit: 10 });
     expect(res).toHaveLength(1);
-    expect(api.get).toHaveBeenCalledWith("/jobs", {
-      params: { kind: "link_health", status: "succeeded", limit: "10" },
-    });
+    expect(api.get).toHaveBeenCalledWith("/jobs?kind=link_health&status=succeeded&limit=10");
   });
 
   it("cancelBackendJob calls api.post /jobs/:job_id/cancel", async () => {
@@ -700,17 +707,102 @@ describe("workspaceApiClient", () => {
     });
   });
 
-  it("redeemLifetimeLicense calls api.post /organizations/:id/billing/lifetime/redeem", async () => {
+  it("redeemLifetimeLicense calls api.post /billing/license/redeem (Laravel)", async () => {
     vi.spyOn(api, "post").mockResolvedValueOnce({
-      data: { plan: "pro", status: "lifetime", lifetime_license: { code_masked: "LMNL-****-****-WXYZ" } },
+      data: {
+        redeemed: true,
+        license: { plan_key: "lifetime", seats: 5, expires_at: null },
+        entitlements: { plan_key: "lifetime", license: { redeemed_at: "2026-12-28T00:00:00Z" } },
+      },
     });
 
     const res = await redeemLifetimeLicense("org-1", "LMNL-ABCD-1234-WXYZ");
-    expect(res.status).toBe("lifetime");
+    expect(res.plan).toBe("lifetime");
     expect(res.lifetime_license.code_masked).toBe("LMNL-****-****-WXYZ");
-    expect(api.post).toHaveBeenCalledWith("/organizations/org-1/billing/lifetime/redeem", {
+    expect(res.lifetime_license.stacked_seats).toBe(5);
+    expect(api.post).toHaveBeenCalledWith("/billing/license/redeem", {
       code: "LMNL-ABCD-1234-WXYZ",
     });
+  });
+
+  it("next queue uses Laravel /next-items and maps snake_case rows", async () => {
+    vi.spyOn(api, "get").mockResolvedValueOnce({
+      data: [
+        { id: "n1", user_id: "u1", item_id: null, title: "Read", url: "https://a.example", position: 0, completed_at: null, created_at: "2026-12-28T00:00:00Z", updated_at: "2026-12-28T00:00:00Z" },
+        { id: "n2", user_id: "u1", item_id: "i2", title: "Done", url: "https://b.example", position: 1, completed_at: "2026-12-28T01:00:00Z", created_at: "2026-12-28T00:00:00Z", updated_at: "2026-12-28T01:00:00Z" },
+      ],
+    });
+    const queue = await fetchNextQueue({ includeDone: true });
+    expect(api.get).toHaveBeenCalledWith("/next-items");
+    expect(queue.total_count).toBe(2);
+    expect(queue.open_count).toBe(1);
+    expect(queue.items[0].titleSnapshot).toBe("Read");
+    expect(queue.items[1].isDone).toBe(true);
+
+    vi.spyOn(api, "post")
+      .mockResolvedValueOnce({ data: { id: "n3", user_id: "u1", title: "New", url: "https://c.example", position: 2 } })
+      .mockResolvedValueOnce({ data: { deleted_count: 1, cleared_count: 1 } });
+    const added = await addToNextQueue({ url: "https://c.example", title: "New" });
+    expect(api.post).toHaveBeenCalledWith("/next-items", { title: "New", url: "https://c.example" });
+    expect(added.data.id).toBe("n3");
+    const cleared = await clearCompletedNextQueue();
+    expect(api.post).toHaveBeenCalledWith("/next-items/clear-completed", {});
+    expect(cleared.deleted_count).toBe(1);
+
+    vi.spyOn(api, "patch").mockResolvedValueOnce({
+      data: { id: "n1", user_id: "u1", title: "Read", url: "https://a.example", position: 0, completed_at: "2026-12-28T02:00:00Z" },
+    });
+    const updated = await updateNextQueueItem("n1", { is_done: true });
+    expect(api.patch).toHaveBeenCalledWith("/next-items/n1", {
+      completed_at: expect.any(String),
+    });
+    expect(updated.isDone).toBe(true);
+
+    vi.spyOn(api, "delete").mockResolvedValueOnce({ data: { deleted: true } });
+    await removeNextQueueItem("n1");
+    expect(api.delete).toHaveBeenCalledWith("/next-items/n1");
+  });
+
+  it("import preview/commit use Laravel synchronous endpoints", async () => {
+    vi.spyOn(api, "post")
+      .mockResolvedValueOnce({
+        data: {
+          format: "html",
+          counts: { spaces: 1, collections: 2, groups: 0, items: 3, tags: 0, invalid_items: 1 },
+          structure: { spaces: [{ name: null, collections: [{ name: "Imported", groups: [], ungrouped_items: 3, items: 3 }], loose_items: 0 }] },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          format: "html",
+          space_id: "space-1",
+          created: { spaces: 1, collections: 2, groups: 0, items: 2, tags: 0 },
+          skipped: { items: 1, invalid_items: 1 },
+        },
+      });
+
+    const upload = await uploadImport("<html>bookmarks</html>", {
+      source: "bookmarks_html",
+      filename: "bookmarks.html",
+    });
+    expect(api.post).toHaveBeenCalledWith("/import/preview", {
+      content: "<html>bookmarks</html>",
+      format: "html",
+    });
+    const preview = await fetchImportPreview(upload.import_id);
+    expect(preview.totals.items).toBe(3);
+    expect(preview.warnings[0].code).toBe("invalid_items");
+
+    const committed = await commitImport(upload.import_id, {
+      options: { dedupe_urls: true, on_duplicate: "skip" },
+    });
+    expect(api.post).toHaveBeenCalledWith("/import/commit", {
+      content: "<html>bookmarks</html>",
+      format: "html",
+      dedupe: true,
+    });
+    expect(committed.summary?.items_created).toBe(2);
+    expect(committed.summary?.items_skipped_duplicate).toBe(1);
   });
 
   it("fetchInvoicePdfMetadata calls api.get /billing/invoices/:id/pdf with json header", async () => {

@@ -134,25 +134,37 @@ class PhaseOneTest extends TestCase
             ->getJson('/api/v1/spaces')->assertNotFound();
     }
 
-    public function test_web_signup_login_dashboard_and_logout(): void
+    public function test_web_paths_redirect_to_spa_and_auth_flows_use_api(): void
     {
-        $this->get('/')->assertOk();
-        $this->get('/app')->assertRedirect('/login');
+        $this->createWebAppFixture();
 
-        $this->post('/signup', $this->signupPayload())->assertRedirect('/app');
-        $this->assertAuthenticated();
-        $this->get('/app')->assertOk();
+        $this->get('/')->assertRedirect('/web');
+        $this->get('/app')->assertRedirect('/web/app');
+        $this->get('/login')->assertRedirect('/web/login');
+        $this->get('/signup')->assertRedirect('/web/signup');
+        $this->get('/web/app')->assertOk()->assertSee(self::WEBAPP_FIXTURE_MARKER);
+
+        // POST web endpoints are gone; the SPA uses /api/v1.
+        $this->post('/signup', $this->signupPayload())->assertStatus(405);
+        $this->post('/login', ['email' => 'alice@example.com', 'password' => 'secret-password'])
+            ->assertStatus(405);
+        $this->post('/logout')->assertNotFound();
+
+        $token = $this->postJson('/api/v1/auth/signup', $this->signupPayload())
+            ->assertCreated()->json('data.access_token');
 
         $space = Space::firstOrFail();
-        $this->post('/app/collections', ['space_id' => $space->id, 'name' => 'Web Collection'])
-            ->assertRedirect();
+        $this->withToken($token)->postJson('/api/v1/collections', [
+            'space_id' => $space->id, 'name' => 'Web Collection',
+        ])->assertCreated();
         $this->assertDatabaseHas('collections', ['name' => 'Web Collection']);
 
-        $this->post('/logout')->assertRedirect('/');
-        $this->assertGuest();
+        $this->withToken($token)->postJson('/api/v1/auth/signout')->assertOk();
+        app('auth')->forgetGuards();
+        $this->withToken($token)->getJson('/api/v1/spaces')->assertUnauthorized();
 
-        $this->post('/login', ['email' => 'alice@example.com', 'password' => 'secret-password'])
-            ->assertRedirect('/app');
-        $this->assertAuthenticated();
+        $this->postJson('/api/v1/auth/signin', [
+            'email' => 'alice@example.com', 'password' => 'secret-password',
+        ])->assertOk()->assertJsonStructure(['data' => ['access_token']]);
     }
 }

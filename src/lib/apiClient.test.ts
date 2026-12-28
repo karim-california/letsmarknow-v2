@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { api, ApiError, DEFAULT_API_URL } from "./apiClient";
+import { api, ApiError, DEFAULT_API_URL, resolveApiBaseUrl } from "./apiClient";
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -28,6 +28,31 @@ describe("apiClient (Laravel)", () => {
   it("defaults to the production Laravel API base", () => {
     expect(DEFAULT_API_URL).toBe("https://letsmarknow.riseup-asia.co/api/v1");
     expect(api.getBaseUrl()).toBe("https://letsmarknow.riseup-asia.co/api/v1");
+  });
+
+  it("resolveApiBaseUrl prefers VITE_API_URL, then same-origin on /web, else production", () => {
+    expect(
+      resolveApiBaseUrl("/api/v1", { protocol: "chrome-extension:", pathname: "/app.html" })
+    ).toBe("/api/v1");
+    expect(
+      resolveApiBaseUrl("http://localhost:8000/api/v1/", {
+        protocol: "https:",
+        pathname: "/web/login",
+      })
+    ).toBe("http://localhost:8000/api/v1");
+    // Laravel-served old web UI without a build-time env var.
+    expect(
+      resolveApiBaseUrl(undefined, { protocol: "https:", pathname: "/web/app" })
+    ).toBe("/api/v1");
+    expect(resolveApiBaseUrl("", { protocol: "http:", pathname: "/web" })).toBe("/api/v1");
+    // Extension pages keep the absolute production default.
+    expect(
+      resolveApiBaseUrl(undefined, { protocol: "chrome-extension:", pathname: "/web/app" })
+    ).toBe(DEFAULT_API_URL);
+    expect(
+      resolveApiBaseUrl(undefined, { protocol: "https:", pathname: "/" })
+    ).toBe(DEFAULT_API_URL);
+    expect(resolveApiBaseUrl(undefined, undefined)).toBe(DEFAULT_API_URL);
   });
 
   it("sends Bearer token and X-Organization-Id, without cookies", async () => {

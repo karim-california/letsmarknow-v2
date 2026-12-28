@@ -364,28 +364,32 @@ class AccountBillingTest extends TestCase
     {
         (new DatabaseSeeder)->run();
         [$owner, $org] = $this->userWithOrg();
+        $this->createWebAppFixture();
 
-        $this->get('/account')->assertRedirect('/login');
-        $this->actingAs($owner);
-        $this->get('/account')->assertOk();
-        $this->get('/settings')->assertOk();
-        $this->get('/team')->assertOk();
-        $this->get('/billing')->assertOk();
+        // Legacy top-level paths redirect to the SPA, guest or signed in;
+        // the SPA screens themselves serve the built index.html.
+        foreach (['account', 'settings', 'team', 'billing'] as $path) {
+            $this->get('/'.$path)->assertRedirect('/web/'.$path);
+            $this->get('/web/'.$path)->assertOk()->assertSee(self::WEBAPP_FIXTURE_MARKER);
+        }
 
-        // Web checkout honestly reports the missing provider via flash.
-        $this->post('/billing/checkout', ['plan_key' => 'pro'])
-            ->assertRedirect()
-            ->assertSessionHas('billing_error');
-
-        // Invite landing page is visible to guests with org + email.
+        // No POST web checkout; the SPA calls the API, which honestly
+        // reports the missing payment provider.
+        $this->post('/billing/checkout', ['plan_key' => 'pro'])->assertNotFound();
         Sanctum::actingAs($owner);
+        config(['services.billing.provider' => null]);
+        $this->postJson('/api/v1/billing/checkout', ['plan_key' => 'pro'])
+            ->assertStatus(503)
+            ->assertJsonPath('error', 'provider_not_configured');
+
+        // Invite links redirect to the SPA invite screen (valid or not;
+        // the SPA + API decide what to show).
         $token = $this->postJson("/api/v1/organizations/{$org->id}/invites", [
             'email' => 'guest@example.com',
         ])->assertCreated()->json('data.token');
 
-        auth('web')->logout();
-        app('auth')->forgetGuards();
-        $this->get("/invite/{$token}")->assertOk();
-        $this->get('/invite/not-a-real-token')->assertOk();
+        $this->get("/invite/{$token}")->assertRedirect("/web/invite/{$token}");
+        $this->get("/web/invite/{$token}")->assertOk()->assertSee(self::WEBAPP_FIXTURE_MARKER);
+        $this->get('/invite/not-a-real-token')->assertRedirect('/web/invite/not-a-real-token');
     }
 }

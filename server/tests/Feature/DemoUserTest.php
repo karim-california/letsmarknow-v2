@@ -14,13 +14,6 @@ class DemoUserTest extends TestCase
 {
     use RefreshDatabase;
 
-    protected function setUp(): void
-    {
-        parent::setUp();
-        // Project pages live in resources/js/Pages (capital P).
-        config(['inertia.pages.paths' => [resource_path('js/Pages')]]);
-    }
-
     public function test_seeder_creates_demo_user_workspace_and_samples_once(): void
     {
         $this->seed(DatabaseSeeder::class);
@@ -56,35 +49,46 @@ class DemoUserTest extends TestCase
         $this->assertFalse(Hash::check('LetsMarkNow@123', $user->fresh()->password));
     }
 
-    public function test_demo_user_can_log_in_on_web(): void
+    public function test_demo_user_can_log_in_via_api(): void
     {
         $this->seed(DatabaseSeeder::class);
 
-        $this->post('/login', [
+        // The SPA login page posts to the API; there is no POST /login.
+        $this->get('/login')->assertRedirect('/web/login');
+        $this->postJson('/api/v1/auth/signin', [
             'email' => 'demo@riseup-asia.co',
             'password' => 'LetsMarkNow@123',
-        ])->assertRedirect('/app');
-
-        $this->assertAuthenticated();
+        ])->assertOk()
+            ->assertJsonPath('data.user.email', 'demo@riseup-asia.co')
+            ->assertJsonStructure(['data' => ['access_token']]);
     }
 
     public function test_login_page_prefilled_when_demo_enabled(): void
     {
+        $this->createWebAppFixture();
         config(['demo.enabled' => true]);
 
-        $this->get('/login')->assertOk()->assertInertia(fn ($page) => $page
-            ->component('Auth/Login')
-            ->where('demoLogin.email', 'demo@riseup-asia.co')
-            ->where('demoLogin.password', 'LetsMarkNow@123'));
+        $response = $this->get('/web/login')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'text/html; charset=UTF-8')
+            ->assertSee(self::WEBAPP_FIXTURE_MARKER)
+            ->assertSee('window.__LMN_DEMO__={"email":"demo@riseup-asia.co","password":"LetsMarkNow@123"};', false);
+
+        // Injected before </head> so the SPA can prefill on boot.
+        $content = $response->getContent();
+        $this->assertLessThan(strpos($content, '</head>'), strpos($content, 'window.__LMN_DEMO__='));
     }
 
     public function test_no_prefill_and_no_seeding_when_demo_disabled(): void
     {
+        $this->createWebAppFixture();
         config(['demo.enabled' => false]);
 
-        $this->get('/login')->assertOk()->assertInertia(fn ($page) => $page
-            ->component('Auth/Login')
-            ->where('demoLogin', null));
+        $this->get('/web/login')
+            ->assertOk()
+            ->assertSee(self::WEBAPP_FIXTURE_MARKER)
+            ->assertDontSee('__LMN_DEMO__')
+            ->assertDontSee('LetsMarkNow@123');
 
         $this->seed(DatabaseSeeder::class);
         $this->assertDatabaseMissing('users', ['email' => 'demo@riseup-asia.co']);
