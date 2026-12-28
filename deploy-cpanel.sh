@@ -197,6 +197,10 @@ APP_FAKER_LOCALE=en_US
 # Pending migrations run automatically on first request (no Terminal step).
 AUTO_MIGRATE=true
 
+# Default demo user seeded on first request, login page prefilled.
+# PUBLIC default login: change its password or set false before real users.
+DEMO_USER_ENABLED=true
+
 APP_MAINTENANCE_DRIVER=file
 BCRYPT_ROUNDS=12
 

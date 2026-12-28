@@ -178,6 +178,13 @@ does.
    no Terminal step. A flag file in `letsmarknow/storage/app/` records
    the applied migration hash, so it does not run again unless new
    migration files arrive or the database file is deleted.
+   The seed also creates the **default demo user**
+   `demo@riseup-asia.co` / `LetsMarkNow@123` (organization, Personal
+   space, Quick Saves, sample items), and `/login` is prefilled with it
+   for easy first login. **Warning: this is a public default login** —
+   anyone can sign in as the demo user. Change its password after login
+   (seeding never resets it) or set `DEMO_USER_ENABLED=false` in `.env`
+   before real users arrive; that also removes the login prefill.
 4. Verify the endpoint answers with your token (from the repo root):
 
    ```powershell
