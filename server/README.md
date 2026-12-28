@@ -1,13 +1,14 @@
 # LetsMarkNow server (Laravel + Inertia)
 
 One Laravel app serving the backend API and the web UI together, built for
-cPanel shared hosting: one subdomain, document root `server/public`, PHP 8.2+,
+cPanel shared hosting: one subdomain, document root `letsmarknow/public`, PHP 8.2+,
 MySQL, and a single cron job. Node is needed only at build time on your own
 machine, never on cPanel. There is no long-running worker process.
 
-> **Status: not live yet.** This server was built on 28-Dec-26 on branch
-> `feat/laravel-inertia-server-28-Dec-26`. Nothing has been deployed to
-> cPanel, and the Chrome extension does not point at it yet. The planned
+> **Status: not live yet.** Nothing has been deployed to cPanel yet.
+> The deploy zip unzips into ONE folder, `letsmarknow/`, holding the
+> complete app; pending migrations run automatically on first request.
+> The planned
 > production address is `https://letsmarknow.riseup-asia.co`.
 > The old Fastify `../backend` is untouched and stays until this reaches
 > parity and is proven live.
@@ -86,14 +87,13 @@ Honest limits, by design:
 Do this once, before the first deploy. Replace `USER` with your cPanel
 username and adjust paths to where you extract the deploy zip.
 
-1. **Subdomain + document root.** In cPanel > Domains (or Subdomains),
-   create `letsmarknow.riseup-asia.co` and set its document root to the
-   extracted app's `server/public` folder, e.g.
-   `/home/USER/letsmarknow/server/public`. The document root must be
-   `server/public` — never the repo root and never `server/` itself,
-   otherwise `.env` and the rest of the app would be web-accessible.
-   (If your host forces document roots under `public_html`, extract the zip
-   inside that area and still point the document root at `.../server/public`.)
+1. **Subdomain + document root.** The deploy zip unzips into one folder,
+   `letsmarknow/`, with everything inside it. In cPanel > Domains (or
+   Subdomains), create `letsmarknow.riseup-asia.co` and set its document
+   root to `letsmarknow/public`, e.g. `/home/USER/letsmarknow/public`.
+   The document root must be `letsmarknow/public` — never `letsmarknow/`
+   itself, otherwise `.env` and the rest of the app would be
+   web-accessible. There is no `server/` folder on cPanel.
 2. **PHP version.** In cPanel > MultiPHP Manager, set the subdomain to
    PHP 8.2 or newer. In MultiPHP INI Editor / Select PHP Version, make sure
    these extensions are enabled: `mbstring`, `xml` (dom), `curl`, `zip`,
@@ -102,7 +102,7 @@ username and adjust paths to where you extract the deploy zip.
    user, add the user to the database with **All Privileges**. cPanel
    prefixes both names with your username, e.g. `USER_letsmarknow`. Note the
    exact database name, username, and password for `.env`.
-4. **Production `.env`.** The deploy zip ships `server/.env` (see deploy
+4. **Production `.env`.** The deploy zip ships it as `letsmarknow/.env` (see deploy
    steps). It must contain production values like:
 
    ```ini
@@ -119,9 +119,10 @@ username and adjust paths to where you extract the deploy zip.
    DB_USERNAME=USER_letsmarknow
    DB_PASSWORD=...
 
-   SESSION_DRIVER=database
-   CACHE_STORE=database
-   QUEUE_CONNECTION=database
+   SESSION_DRIVER=file
+   CACHE_STORE=file
+   QUEUE_CONNECTION=sync
+   AUTO_MIGRATE=true
 
    # Optional: Google sign-in. Leave empty to disable it (endpoint fails
    # closed). When set, it must match the extension's VITE_GOOGLE_CLIENT_ID.
@@ -139,13 +140,13 @@ username and adjust paths to where you extract the deploy zip.
    minute** (Laravel scheduler; also drains the database queue housekeeping):
 
    ```
-   php /home/USER/letsmarknow/server/artisan schedule:run >> /dev/null 2>&1
+   php /home/USER/letsmarknow/artisan schedule:run >> /dev/null 2>&1
    ```
 
    Use a PHP 8.2+ binary: if plain `php` on your host is older, use the
    versioned path your host provides (check in cPanel Terminal with
    `php -v` and `which php`, e.g. `/opt/cpanel/ea-php82/root/usr/bin/php`).
-6. **Permissions.** `server/storage/` and `server/bootstrap/cache/` must be
+6. **Permissions.** `letsmarknow/storage/` and `letsmarknow/bootstrap/cache/` must be
    writable by the web server (usually `755`/`775` after extraction; fix in
    File Manager if you see permission errors).
 
@@ -182,18 +183,20 @@ the server; only its SHA-256 hash does.
    ./deploy-cpanel.sh --include-bootstrap-auth
    ```
 
-3. In cPanel File Manager, upload the zip into the folder that will
-   **hold** `server/` (e.g. `/home/USER/letsmarknow/`), extract it there,
-   then **delete the zip** (it contains `server/.env` secrets and the
-   deploy-auth hash). Point the subdomain document root at
-   `server/public`.
-4. In cPanel Terminal, run migrations once:
-
-   ```sh
-   cd ~/letsmarknow/server
-   php artisan migrate --force
-   php artisan optimize:clear
-   ```
+3. In cPanel File Manager, upload the zip into your **home folder**
+   (the one that holds `public_html`), extract it there, then **delete
+   the zip** (it contains `letsmarknow/.env` secrets and the deploy-auth
+   hash). Unzipping creates one folder, `letsmarknow/`, with everything
+   inside: `app/`, `public/`, `vendor/`, `artisan`, `.env`,
+   `database/migrations`, `version.json`, `public/build`. Point the
+   subdomain document root at `letsmarknow/public`.
+4. Open `https://letsmarknow.riseup-asia.co/` once. Pending migrations
+   (and the idempotent plans/feature-flags seed) run **automatically on
+   the first request** — no Terminal step. A flag file in
+   `letsmarknow/storage/app/` records the applied migration hash, so it
+   does not run again unless new migration files arrive. If the
+   database settings in `.env` are wrong, the page shows a plain
+   "still setting up" 503 and the error is logged; fix `.env` and reload.
 
 5. Verify the endpoint answers with your token (from the repo root):
 
@@ -219,7 +222,7 @@ the server; only its SHA-256 hash does.
 ./scripts/auto-deploy.sh
 ```
 
-This builds a **flat** zip (`deploy-cpanel -Flat -SkipEnv`: server
+This builds a **flat** zip (`deploy-cpanel -Flat -SkipEnv`: app
 contents at the zip root, no `.env`, no database, no deploy-auth) and
 posts it to `POST /api/v1/system/self-update` with the deploy token
 (`LMN_DEPLOY_TOKEN` / `LMN_DEPLOY_URL` from repo-root `.env` or the
@@ -230,7 +233,7 @@ Flags: `-VerifyOnly`/`--verify-only`, `-DryRun`/`--dry-run`,
 The endpoint validates the token (Bearer or `X-Deploy-Token`,
 constant-time hash compare), rejects unsafe paths and zips missing
 `artisan`, `public/index.php` or `vendor/autoload.php` before
-extracting anything, then extracts over the server root **preserving
+extracting anything, then extracts over the `letsmarknow/` folder **preserving
 `.env`, all of `storage/` (including `deploy-auth.json`) and any
 SQLite database**, runs `php artisan migrate --force`, clears
 config/route/view caches, and reports `extracted_count`,
@@ -240,15 +243,15 @@ back off. If migrations fail, the response says files were extracted
 but `is_success` is false — check the message, fix, and redeploy.
 
 Manual zip upload still works as a fallback (build without `-Flat`,
-extract over the folder holding `server/`), but note it overwrites
-`server/.env` with the zip copy, so keep the local production `.env`
+extract in your home folder over `letsmarknow/`), but note it overwrites
+`letsmarknow/.env` with the zip copy, so keep the local production `.env`
 exact or back up the live one first. Live data is in MySQL and the zip
 never contains a database file, so no deploy path can overwrite data.
 Never run `migrate:fresh` or seeders against the live database.
 
 **Token rotation:** run `init-deploy-auth` with `-Force`/`--force`,
 update `LMN_DEPLOY_TOKEN` in your repo-root `.env`, then upload the new
-`server/storage/app/deploy-auth.json` to the same path on cPanel by
+`server/storage/app/deploy-auth.json` to `letsmarknow/storage/app/` on cPanel by
 hand (File Manager) — the endpoint deliberately never overwrites it,
 so rotation cannot ride an auto-deploy. Verify with `-VerifyOnly`.
 

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\AutoMigrate;
 use App\Http\Middleware\HandleInertiaRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -14,6 +15,9 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // First, before session/cache: auto-run pending migrations on a
+        // fresh cPanel extract (no manual Terminal migrate step).
+        $middleware->prepend(AutoMigrate::class);
         $middleware->web(append: [HandleInertiaRequests::class]);
         $middleware->redirectGuestsTo('/login');
         $middleware->redirectUsersTo('/app');

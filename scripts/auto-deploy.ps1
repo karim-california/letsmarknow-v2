@@ -1,4 +1,6 @@
 # 1-command self-update deploy script (bypasses cPanel login after initial bootstrap).
+# Builds a FLAT zip (app contents at zip root); the endpoint extracts it over
+# the letsmarknow/ folder on cPanel (document root letsmarknow/public).
 # Reads LMN_DEPLOY_TOKEN from .env (gitignored) or $env:LMN_DEPLOY_TOKEN.
 
 param(
