@@ -14,11 +14,14 @@
 #   .\deploy-cpanel.ps1 -Output <name-or-path>
 #                                            # zip filename (repo root) or path override
 #
-# Default output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root,
-# containing server/ (with vendor/, public/build/ and .env). Extract it in
-# the folder that holds server/ on cPanel; the subdomain document root is
-# server/public. With -Flat, extract into the server/ folder itself (or let
-# the self-update endpoint do it); the document root is then public/.
+# Default output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root.
+# Unzipping it creates ONE folder, letsmarknow/, holding the complete app
+# (app/, public/, vendor/, artisan, .env, database/migrations, version.json,
+# public/build). Upload it to your cPanel home folder, extract it there,
+# and point the subdomain document root at letsmarknow/public. Pending
+# migrations run automatically on the first request - no Terminal step.
+# With -Flat, the app contents sit at the zip root for the self-update
+# endpoint, which extracts them over the letsmarknow/ folder on the server.
 # The auto-deploy combination is: -Flat -SkipEnv
 #
 # Excluded: node_modules, database\*.sqlite*, storage logs/cache/sessions
@@ -72,9 +75,10 @@ if (-not [string]::IsNullOrEmpty($Output)) {
     }
 }
 
-# Zip entry prefix: default keeps the server/ folder, -Flat puts the server
-# contents (app/, public/, vendor/, artisan, version.json, ...) at zip root.
-if ($Flat) { $EntryPrefix = '' } else { $EntryPrefix = 'server/' }
+# Zip entry prefix: default wraps everything in one letsmarknow/ folder,
+# -Flat puts the app contents (app/, public/, vendor/, artisan,
+# version.json, ...) at zip root for the self-update endpoint.
+if ($Flat) { $EntryPrefix = '' } else { $EntryPrefix = 'letsmarknow/' }
 $DeployAuthPath = Join-Path $ServerDir 'storage\app\deploy-auth.json'
 
 if (-not (Test-Path -LiteralPath $ServerDir -PathType Container)) {
@@ -111,7 +115,7 @@ if ($SkipEnv) {
     $EnvIsExample = $true
     Write-Host "WARNING: server\.env is missing; shipping server\.env.example as ${EntryPrefix}.env (-AllowExampleEnv)." -ForegroundColor Yellow
     Write-Host "         That file is NOT production-ready: set APP_KEY, APP_URL and the MySQL"
-    Write-Host "         DB_* values in .env on cPanel before running migrations."
+    Write-Host "         DB_* values in letsmarknow/.env on cPanel, then open the site."
 } else {
     Fail "server\.env is missing. Create a production-ready server\.env first (see server\README.md), or re-run with -AllowExampleEnv to ship .env.example as a placeholder."
 }
@@ -270,28 +274,33 @@ Write-Host "==> Done: $ZipName ($($zipInfo.Length) bytes, $($filesToZip.Count) f
 Write-Host ""
 Write-Host "Next steps (see server\README.md for the full cPanel guide):"
 if ($Flat) {
-    Write-Host "  Flat zip: the server contents (app/, public/, vendor/, artisan) are"
-    Write-Host "  at the zip root, with no server/ prefix."
+    Write-Host "  Flat zip: the app contents (app/, public/, vendor/, artisan) are"
+    Write-Host "  at the zip root, with no letsmarknow/ wrapper."
     if ($SkipEnv) {
         Write-Host "  1. This is the auto-deploy zip: it contains no .env, so the .env"
         Write-Host "     already on the server stays untouched. Feed it to the"
-        Write-Host "     self-update endpoint, or upload it in cPanel File Manager"
-        Write-Host "     into the server/ folder and extract it there."
+        Write-Host "     self-update endpoint (scripts\auto-deploy.ps1 does that), or"
+        Write-Host "     upload it in cPanel File Manager into the letsmarknow/"
+        Write-Host "     folder and extract it there."
     } else {
-        Write-Host "  1. Upload $ZipName in cPanel File Manager into the server/"
-        Write-Host "     folder, then extract it there (document root: public/)."
+        Write-Host "  1. Upload $ZipName in cPanel File Manager into the letsmarknow/"
+        Write-Host "     folder, then extract it there (document root: letsmarknow/public)."
     }
-    Write-Host "  2. Run migrations in cPanel Terminal, from the server/ folder:"
-    Write-Host "     php artisan migrate --force"
+    Write-Host "  2. Open the site once: pending migrations run automatically on"
+    Write-Host "     the first request. No Terminal step needed."
 } else {
     if ($SkipEnv) {
-        Write-Host "  This zip contains no .env, so the server/.env already on cPanel"
-        Write-Host "  stays untouched when you extract over it."
+        Write-Host "  This zip contains no .env, so the letsmarknow/.env already on"
+        Write-Host "  cPanel stays untouched when you extract over it."
     }
-    Write-Host "  1. Upload $ZipName in cPanel File Manager into the folder that holds server/, then extract it there."
-    Write-Host "  2. Run migrations in cPanel Terminal:  cd server && php artisan migrate --force"
+    Write-Host "  1. Upload $ZipName in cPanel File Manager into your home folder"
+    Write-Host "     (the one that holds public_html), then extract it there."
+    Write-Host "     Unzipping creates one folder: letsmarknow/ with everything inside."
+    Write-Host "  2. Point the subdomain document root at letsmarknow/public."
+    Write-Host "  3. Open the site once: pending migrations run automatically on"
+    Write-Host "     the first request. No Terminal step needed."
 }
-Write-Host "  3. Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
+Write-Host "  Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
 Write-Host ""
 Write-Host "**********************************************************************" -ForegroundColor Yellow
 if ($SkipEnv -and -not $IncludeBootstrapAuth) {
@@ -306,7 +315,7 @@ if ($SkipEnv -and -not $IncludeBootstrapAuth) {
     Write-Host "WARNING: this zip ships .env.example as ${EntryPrefix}.env - a" -ForegroundColor Yellow
     Write-Host "placeholder with no production secrets, and NOT production-ready." -ForegroundColor Yellow
     Write-Host "Set APP_KEY, APP_URL and the MySQL DB_* values on cPanel before" -ForegroundColor Yellow
-    Write-Host "running migrations. Delete the zip after extracting it; never" -ForegroundColor Yellow
+    Write-Host "opening the site. Delete the zip after extracting it; never" -ForegroundColor Yellow
     Write-Host "commit it to git." -ForegroundColor Yellow
     if ($IncludeBootstrapAuth) {
         Write-Host "It also contains ${EntryPrefix}storage/app/deploy-auth.json" -ForegroundColor Yellow

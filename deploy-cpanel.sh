@@ -15,11 +15,14 @@
 #   ./deploy-cpanel.sh --output <name-or-path>
 #                                           # zip filename (repo root) or path override
 #
-# Default output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root,
-# containing server/ (with vendor/, public/build/ and .env). Extract it in
-# the folder that holds server/ on cPanel; the subdomain document root is
-# server/public. With --flat, extract into the server/ folder itself (or let
-# the self-update endpoint do it); the document root is then public/.
+# Default output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root.
+# Unzipping it creates ONE folder, letsmarknow/, holding the complete app
+# (app/, public/, vendor/, artisan, .env, database/migrations, version.json,
+# public/build). Upload it to your cPanel home folder, extract it there,
+# and point the subdomain document root at letsmarknow/public. Pending
+# migrations run automatically on the first request - no Terminal step.
+# With --flat, the app contents sit at the zip root for the self-update
+# endpoint, which extracts them over the letsmarknow/ folder on the server.
 # The auto-deploy combination is: --flat --skip-env
 #
 # Excluded: node_modules, database/*.sqlite*, storage logs/cache/sessions
@@ -86,16 +89,22 @@ if [ -n "$OUTPUT" ]; then
     ZIP_NAME="$(basename "$ZIP_PATH")"
 fi
 
-# Zip entry prefix: default keeps the server/ folder, --flat puts the server
-# contents (app/, public/, vendor/, artisan, version.json, ...) at zip root.
+# Zip entry prefix: default wraps everything in one letsmarknow/ folder,
+# --flat puts the app contents (app/, public/, vendor/, artisan,
+# version.json, ...) at zip root for the self-update endpoint.
+STAGE_DIR=""
 if [ "$FLAT" -eq 1 ]; then
     ENTRY_PREFIX=""
     ZIP_ROOT_DIR="$SERVER_DIR"
     ZIP_SOURCE="."
 else
-    ENTRY_PREFIX="server/"
-    ZIP_ROOT_DIR="$SCRIPT_DIR"
-    ZIP_SOURCE="server"
+    ENTRY_PREFIX="letsmarknow/"
+    # Stage a letsmarknow -> server symlink so the zip command stores
+    # letsmarknow/... entries without copying vendor/.
+    STAGE_DIR="$(mktemp -d)"
+    ln -s "$SERVER_DIR" "$STAGE_DIR/letsmarknow"
+    ZIP_ROOT_DIR="$STAGE_DIR"
+    ZIP_SOURCE="letsmarknow"
 fi
 DEPLOY_AUTH_PATH="$SERVER_DIR/storage/app/deploy-auth.json"
 
@@ -128,7 +137,7 @@ elif [ "$ALLOW_EXAMPLE_ENV" -eq 1 ]; then
     ENV_IS_EXAMPLE=1
     echo "WARNING: server/.env is missing; shipping server/.env.example as ${ENTRY_PREFIX}.env (--allow-example-env)."
     echo "         That file is NOT production-ready: set APP_KEY, APP_URL and the MySQL"
-    echo "         DB_* values in .env on cPanel before running migrations."
+    echo "         DB_* values in letsmarknow/.env on cPanel, then open the site."
 else
     fail "server/.env is missing. Create a production-ready server/.env first (see server/README.md), or re-run with --allow-example-env to ship .env.example as a placeholder."
 fi
@@ -240,7 +249,7 @@ import zipfile
 server_dir = os.environ["SERVER_DIR"]
 zip_path = os.environ["ZIP_PATH"]
 env_source = os.environ["ENV_SOURCE"]
-entry_prefix = os.environ["ENTRY_PREFIX"]  # "server/" or "" with --flat
+entry_prefix = os.environ["ENTRY_PREFIX"]  # "letsmarknow/" or "" with --flat
 skip_env = os.environ["SKIP_ENV"] == "1"
 include_bootstrap_auth = os.environ["INCLUDE_BOOTSTRAP_AUTH"] == "1"
 
@@ -324,6 +333,7 @@ else
 fi
 
 [ -f "$ZIP_PATH" ] || fail "zip creation did not produce $ZIP_PATH"
+[ -z "$STAGE_DIR" ] || rm -rf "$STAGE_DIR"
 
 ZIP_SIZE_BYTES="$(wc -c < "$ZIP_PATH" | tr -d ' ')"
 if [ -z "$FILE_COUNT" ]; then
@@ -341,28 +351,33 @@ echo "==> Done: $ZIP_NAME ($ZIP_SIZE_BYTES bytes, $FILE_COUNT files)"
 echo ""
 echo "Next steps (see server/README.md for the full cPanel guide):"
 if [ "$FLAT" -eq 1 ]; then
-    echo "  Flat zip: the server contents (app/, public/, vendor/, artisan) are"
-    echo "  at the zip root, with no server/ prefix."
+    echo "  Flat zip: the app contents (app/, public/, vendor/, artisan) are"
+    echo "  at the zip root, with no letsmarknow/ wrapper."
     if [ "$SKIP_ENV" -eq 1 ]; then
         echo "  1. This is the auto-deploy zip: it contains no .env, so the .env"
         echo "     already on the server stays untouched. Feed it to the"
-        echo "     self-update endpoint, or upload it in cPanel File Manager"
-        echo "     into the server/ folder and extract it there."
+        echo "     self-update endpoint (scripts/auto-deploy.sh does that), or"
+        echo "     upload it in cPanel File Manager into the letsmarknow/"
+        echo "     folder and extract it there."
     else
-        echo "  1. Upload $ZIP_NAME in cPanel File Manager into the server/"
-        echo "     folder, then extract it there (document root: public/)."
+        echo "  1. Upload $ZIP_NAME in cPanel File Manager into the letsmarknow/"
+        echo "     folder, then extract it there (document root: letsmarknow/public)."
     fi
-    echo "  2. Run migrations in cPanel Terminal, from the server/ folder:"
-    echo "     php artisan migrate --force"
+    echo "  2. Open the site once: pending migrations run automatically on"
+    echo "     the first request. No Terminal step needed."
 else
     if [ "$SKIP_ENV" -eq 1 ]; then
-        echo "  This zip contains no .env, so the server/.env already on cPanel"
-        echo "  stays untouched when you extract over it."
+        echo "  This zip contains no .env, so the letsmarknow/.env already on"
+        echo "  cPanel stays untouched when you extract over it."
     fi
-    echo "  1. Upload $ZIP_NAME in cPanel File Manager into the folder that holds server/, then extract it there."
-    echo "  2. Run migrations in cPanel Terminal:  cd server && php artisan migrate --force"
+    echo "  1. Upload $ZIP_NAME in cPanel File Manager into your home folder"
+    echo "     (the one that holds public_html), then extract it there."
+    echo "     Unzipping creates one folder: letsmarknow/ with everything inside."
+    echo "  2. Point the subdomain document root at letsmarknow/public."
+    echo "  3. Open the site once: pending migrations run automatically on"
+    echo "     the first request. No Terminal step needed."
 fi
-echo "  3. Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
+echo "  Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
 echo ""
 echo "**********************************************************************"
 if [ "$SKIP_ENV" -eq 1 ] && [ "$INCLUDE_BOOTSTRAP_AUTH" -eq 0 ]; then
@@ -377,7 +392,7 @@ elif [ "$ENV_IS_EXAMPLE" -eq 1 ]; then
     echo "WARNING: this zip ships .env.example as ${ENTRY_PREFIX}.env - a"
     echo "placeholder with no production secrets, and NOT production-ready."
     echo "Set APP_KEY, APP_URL and the MySQL DB_* values on cPanel before"
-    echo "running migrations. Delete the zip after extracting it; never"
+    echo "opening the site. Delete the zip after extracting it; never"
     echo "commit it to git."
     if [ "$INCLUDE_BOOTSTRAP_AUTH" -eq 1 ]; then
         echo "It also contains ${ENTRY_PREFIX}storage/app/deploy-auth.json"
