@@ -16,7 +16,13 @@ class AuthController extends Controller
 {
     public function showLogin(): Response
     {
-        return Inertia::render('Auth/Login');
+        // Prefill the default demo account for easy first login while it is
+        // enabled (DEMO_USER_ENABLED). Null = blank form, no note shown.
+        $demoLogin = config('demo.enabled', true)
+            ? ['email' => (string) config('demo.email'), 'password' => (string) config('demo.password')]
+            : null;
+
+        return Inertia::render('Auth/Login', ['demoLogin' => $demoLogin]);
     }
 
     public function login(Request $request): RedirectResponse

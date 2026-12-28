@@ -87,6 +87,18 @@ class AutoMigrator
             hash_update_file($context, $file);
         }
 
+        // Seeder changes (e.g. the default demo user) must also re-run the
+        // idempotent seed on an existing database after a self-update, not
+        // only on fresh installs. Toggling DEMO_USER_ENABLED re-runs too.
+        foreach (['DatabaseSeeder.php', 'DemoUserSeeder.php'] as $seeder) {
+            $seederPath = database_path('seeders/'.$seeder);
+            if (is_file($seederPath)) {
+                hash_update($context, $seeder);
+                hash_update_file($context, $seederPath);
+            }
+        }
+        hash_update($context, 'demo:'.(config('demo.enabled', true) ? '1' : '0'));
+
         return hash_final($context);
     }
 

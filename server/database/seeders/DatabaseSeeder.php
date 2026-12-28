@@ -10,11 +10,13 @@ use Illuminate\Database\Seeder;
 class DatabaseSeeder extends Seeder
 {
     /**
-     * Seed plans and feature flags only (idempotent). No test user:
-     * real accounts are created through signup / Google sign-in.
+     * Seed plans, feature flags, and (while DEMO_USER_ENABLED) the default
+     * demo user. All idempotent; runs on first request via AutoMigrator.
      */
     public function run(): void
     {
+        $this->call(DemoUserSeeder::class);
+
         $plans = [
             [
                 'key' => 'free', 'name' => 'Free', 'price_cents' => 0, 'interval' => 'month',
