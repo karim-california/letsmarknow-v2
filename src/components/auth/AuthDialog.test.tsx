@@ -72,52 +72,20 @@ describe("AuthDialog Component", () => {
     expect(screen.getByRole("button", { name: /Upgrade Plan & Billing/i })).toBeInTheDocument();
   });
 
-  it("allows entering Google email and connects successfully via form submit", async () => {
-    const onSuccess = vi.fn();
-    const onOpenChange = vi.fn();
+  it("offers no email-only Google connect form", () => {
+    render(<AuthDialog isOpen={true} onOpenChange={() => {}} />);
 
-    vi.spyOn(authStore, "signInWithGoogle").mockResolvedValueOnce({
-      account_id: "google-acc-789",
-      email: "yeasin@gmail.com",
-      name: "Yeasin Kabir",
-      default_organization_id: "org-789",
-      access_token: "jwt-token-789",
-    });
-
-    render(
-      <AuthDialog
-        isOpen={true}
-        onOpenChange={onOpenChange}
-        onSuccess={onSuccess}
-      />
-    );
-
-    const emailInput = screen.getByLabelText(/Your Google \/ Gmail Address/i);
-    expect(emailInput).toBeInTheDocument();
-    fireEvent.change(emailInput, { target: { value: "yeasin@gmail.com" } });
-
-    const connectBtn = screen.getByRole("button", { name: /Connect Google Account/i });
-    fireEvent.click(connectBtn);
-
-    await waitFor(() => {
-      expect(authStore.signInWithGoogle).toHaveBeenCalledWith(
-        expect.objectContaining({
-          email: "yeasin@gmail.com",
-        })
-      );
-      expect(onSuccess).toHaveBeenCalledWith(
-        expect.objectContaining({
-          account_id: "google-acc-789",
-          email: "yeasin@gmail.com",
-        })
-      );
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-    });
+    // Typing a Gmail address must never create a session.
+    expect(screen.queryByLabelText(/Your Google \/ Gmail Address/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Connect Google Account/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Continue with Google/i })).toBeInTheDocument();
   });
 
-  it("displays error in alert banner when Google OAuth fails while keeping email input accessible", async () => {
+  it("displays the honest error when Google sign-in is unavailable", async () => {
     vi.spyOn(authStore, "signInWithGoogle").mockRejectedValueOnce(
-      new Error("Please enter your Google / Gmail account email to connect.")
+      new Error(
+        "Google sign-in is not available on the server yet. Please sign in with email and password."
+      )
     );
 
     render(<AuthDialog isOpen={true} onOpenChange={() => {}} />);
@@ -127,12 +95,8 @@ describe("AuthDialog Component", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Please enter your Google / Gmail account email to connect.")
+        screen.getByText(/Google sign-in is not available on the server yet/)
       ).toBeInTheDocument();
     });
-
-    // Email input field remains in the DOM and is accessible
-    const emailInput = screen.getByLabelText(/Your Google \/ Gmail Address/i);
-    expect(emailInput).toBeInTheDocument();
   });
 });
