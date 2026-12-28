@@ -1848,15 +1848,18 @@ export function subscribeNextQueueSSE(
   onEvent: (event: NextQueueRealtimeEvent) => void,
   onError?: (err: any) => void
 ): () => void {
-  const baseUrl = (api as any).baseUrl || "http://localhost:3000/v1";
-  const token = (api as any).accessToken;
-  const url = `${baseUrl}/next/events${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  const baseUrl = api.getBaseUrl();
+  // EventSource cannot send an Authorization header, and the access
+  // token must never travel in a URL query string (logs/history), so
+  // this stream is unauthenticated until the server offers a ticket
+  // exchange; callers already fall back to polling on error.
+  const url = `${baseUrl}/next/events`;
 
   let eventSource: EventSource | null = null;
   let isClosed = false;
 
   try {
-    eventSource = new EventSource(url, { withCredentials: true });
+    eventSource = new EventSource(url);
 
     eventSource.addEventListener("next", (e: MessageEvent) => {
       try {

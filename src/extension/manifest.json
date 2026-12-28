@@ -29,6 +29,7 @@
   "options_page": "options.html",
   "externally_connectable": {
     "matches": [
+      "https://letsmarknow.riseup-asia.co/*",
       "http://localhost/*",
       "http://127.0.0.1/*",
       "https://letsmarknow.com/*",
@@ -38,6 +39,7 @@
   "content_scripts": [
     {
       "matches": [
+        "https://letsmarknow.riseup-asia.co/*",
         "http://localhost/*",
         "http://127.0.0.1/*",
         "https://letsmarknow.com/*",

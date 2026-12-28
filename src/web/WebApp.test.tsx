@@ -72,7 +72,7 @@ describe("Web App Portal Surface", () => {
     expect(screen.getByText("Invoice History")).toBeInTheDocument();
   });
 
-  it("handles auth_sync payload seamlessly on Billing Page without infinite loading", () => {
+  it("ignores an auth_sync payload on Billing Page without infinite loading", () => {
     const rawSync = encodeURIComponent(
       JSON.stringify({
         account_id: "01a15ec4-7b13-7237-8b37-3964c905225b",
@@ -93,7 +93,8 @@ describe("Web App Portal Surface", () => {
     );
 
     expect(screen.getByText("Subscription & Billing")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Sk\./i })).toBeInTheDocument();
+    // The token in the URL must not create a session.
+    expect(screen.queryByRole("button", { name: /Sk\./i })).not.toBeInTheDocument();
     window.location.hash = "";
   });
 

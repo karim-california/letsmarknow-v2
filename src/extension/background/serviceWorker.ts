@@ -203,14 +203,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return false;
 });
 
-// Listener for external web page messages (auto-login bridge & window triggers)
+// Listener for external web page messages (window triggers only).
+// The auth session is never handed to a web page: there is no
+// GET_EXTENSION_AUTH reply. Extension surfaces read the session from
+// chrome.storage.local themselves; the web dashboard signs in on its own.
+const EXTERNAL_MESSAGE_ORIGINS = [
+  "https://letsmarknow.riseup-asia.co",
+  "https://letsmarknow.com",
+  "http://localhost",
+  "http://127.0.0.1",
+];
+
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessageExternal) {
-  chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) => {
-    if (message?.type === "GET_EXTENSION_AUTH") {
-      chrome.storage.local.get(["lmn_auth_session_v1"], (res) => {
-        sendResponse({ session: res?.lmn_auth_session_v1 || null });
-      });
-      return true;
+  chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+    const senderOrigin = sender?.origin || (sender?.url ? new URL(sender.url).origin : "");
+    const isAllowedOrigin = EXTERNAL_MESSAGE_ORIGINS.some(
+      (origin) => senderOrigin === origin || senderOrigin.startsWith(`${origin}:`)
+    );
+    if (!isAllowedOrigin) {
+      return false;
     }
 
     if (message?.type === "ENSURE_EXTENSION_WINDOW" || message?.type === "OPEN_EXTENSION_WINDOW") {

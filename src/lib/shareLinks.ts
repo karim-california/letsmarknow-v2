@@ -36,7 +36,8 @@ export function getShareUrl(targetType: ShareTargetType, slug: string): string {
     origin.startsWith("moz-extension:") ||
     !origin.startsWith("http")
   ) {
-    origin = (import.meta.env?.VITE_WEB_URL as string) || "http://localhost:5173";
+    origin =
+      (import.meta.env?.VITE_WEB_URL as string) || "https://letsmarknow.riseup-asia.co";
   }
   return `${origin}${getSharePath(targetType, slug)}`;
 }

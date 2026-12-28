@@ -68,7 +68,7 @@ describe("AccountPage Google Login & Account Sync", () => {
     expect(screen.getByRole("button", { name: /^sign out$/i })).toBeInTheDocument();
   });
 
-  it("ingests auth_sync payload from URL correctly into session", () => {
+  it("ignores an auth_sync payload in the URL (tokens never travel in URLs)", () => {
     const mockSyncSession: AuthSession = {
       account_id: "acc_synced_999",
       email: "synced_from_ext@example.com",
@@ -86,8 +86,6 @@ describe("AccountPage Google Login & Account Sync", () => {
     } as any;
 
     const ingested = ingestUrlAuthSync();
-    expect(ingested).not.toBeNull();
-    expect(ingested?.account_id).toBe("acc_synced_999");
-    expect(ingested?.email).toBe("synced_from_ext@example.com");
+    expect(ingested).toBeNull();
   });
 });

@@ -18,9 +18,9 @@
  *   → summary fields above + events[] + screenshots[{ id, title, dataUrl,
  *     source, seqNumber }]
  *
- * Follows src/lib/apiClient.ts auth conventions (JSON content type,
- * cookies included). Falls back to a same-origin relative path when the
- * configured base URL fails.
+ * Follows src/lib/apiClient.ts conventions (JSON content type, no
+ * cookies; Laravel auth is a Sanctum Bearer token). Falls back to a
+ * same-origin relative path when the configured base URL fails.
  */
 import { getBackendBaseUrl } from "./backend-url";
 
@@ -83,7 +83,7 @@ export interface ListBugSessionsParams {
 }
 
 function effectiveBaseUrl(): string {
-  return getBackendBaseUrl() ?? "http://localhost:3000/v1";
+  return getBackendBaseUrl() ?? "https://letsmarknow.riseup-asia.co/api/v1";
 }
 
 function jsonHeaders(): HeadersInit {
@@ -146,7 +146,7 @@ function hasSessionId(value: unknown): value is Record<string, unknown> {
 }
 
 async function fetchJson(input: string, init?: RequestInit): Promise<unknown> {
-  const res = await fetch(input, { ...init, credentials: "include" });
+  const res = await fetch(input, { ...init, credentials: "omit" });
 
   if (!res.ok) {
     throw new Error(`Request failed: ${res.status} ${res.statusText}`);

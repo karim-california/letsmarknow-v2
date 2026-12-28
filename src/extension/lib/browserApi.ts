@@ -1,5 +1,4 @@
 import type { BrowserTabSnapshot } from "@/types/lmn";
-import { getStoredAuth } from "@/lib/authStore";
 
 /**
  * Fallback tabs used when running in standalone browser dev mode / preview.
@@ -303,50 +302,38 @@ export async function openExtensionMain(page: string = "app.html"): Promise<void
   return openExtensionTab(page);
 }
 
+const DEFAULT_WEB_ORIGIN = "https://letsmarknow.riseup-asia.co";
+
+function webOrigin(): string {
+  const isExtension = typeof chrome !== "undefined" && Boolean(chrome?.runtime?.id);
+  if (isExtension) {
+    return (import.meta.env.VITE_WEB_URL || DEFAULT_WEB_ORIGIN).replace(/\/+$/, "");
+  }
+  return typeof window !== "undefined" && window.location
+    ? window.location.origin
+    : DEFAULT_WEB_ORIGIN;
+}
+
 /**
- * Opens the web dashboard URL in a browser tab with account session synchronization.
+ * Opens the web dashboard in a browser tab. The session is never put in
+ * the URL (no #auth_sync= token): the web app signs in on its own, and
+ * extension surfaces share the session via chrome.storage.local.
  */
-export async function openWebDashboard(url: string = "http://localhost:5173/web"): Promise<void> {
+export async function openWebDashboard(url: string = "/web"): Promise<void> {
   let targetUrl = url;
   if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
-    const baseUrl =
-      typeof window !== "undefined" && window.location
-        ? window.location.origin
-        : "http://localhost:5173";
-    targetUrl = `${baseUrl}${targetUrl.startsWith("/") ? "" : "/"}${targetUrl}`;
+    targetUrl = `${webOrigin()}${targetUrl.startsWith("/") ? "" : "/"}${targetUrl}`;
   }
-
-  const auth = getStoredAuth();
-  if (auth?.access_token && !targetUrl.includes("auth_sync=")) {
-    const separator = targetUrl.includes("#") ? "&" : "#";
-    targetUrl = `${targetUrl}${separator}auth_sync=${encodeURIComponent(JSON.stringify(auth))}`;
-  }
-
   return openUrl(targetUrl);
 }
 
 /**
- * Section 9 adapter: Opens web account/portal page in a browser tab with account session synchronization.
+ * Section 9 adapter: Opens web account/portal page in a browser tab.
  */
 export async function openWebAccount(path: string = "/web/account"): Promise<void> {
-  const isExtension = typeof chrome !== "undefined" && Boolean(chrome?.runtime?.id);
-  const webOrigin = isExtension
-    ? (import.meta.env.VITE_WEB_URL || "http://localhost:5173")
-    : typeof window !== "undefined" && window.location
-    ? window.location.origin
-    : "http://localhost:5173";
-
   const normalized = path.startsWith("/") ? path : `/${path}`;
   const targetPath = normalized.startsWith("/web") ? normalized : `/web${normalized}`;
-  let finalUrl = `${webOrigin}${targetPath}`;
-
-  const auth = getStoredAuth();
-  if (auth?.access_token && !finalUrl.includes("auth_sync=")) {
-    const separator = finalUrl.includes("#") ? "&" : "#";
-    finalUrl = `${finalUrl}${separator}auth_sync=${encodeURIComponent(JSON.stringify(auth))}`;
-  }
-
-  return openUrl(finalUrl);
+  return openUrl(`${webOrigin()}${targetPath}`);
 }
 
 /**

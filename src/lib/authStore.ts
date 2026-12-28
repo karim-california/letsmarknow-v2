@@ -1,4 +1,4 @@
-import { useState, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { api, ApiError } from "./apiClient";
 
 export const AUTH_STORAGE_KEY = "lmn_auth_session_v1";
@@ -19,21 +19,26 @@ interface AuthResponseEnvelope<T> {
   data: T;
 }
 
-interface SignupData {
-  account_id: string;
-  email_verified: boolean;
-  default_organization_id: string;
+/**
+ * Laravel auth payload (POST /api/v1/auth/signup|signin|google):
+ * { data: { user, organization, access_token, token_type } }
+ * Ids are integers on the server; they are coerced to strings here so the
+ * rest of the extension keeps one id type.
+ */
+interface LaravelAuthData {
+  user?: {
+    id: string | number;
+    email: string;
+    name?: string;
+    avatar_url?: string;
+  };
+  organization?: { id: string | number } | null;
   access_token: string;
-  expires_in: number;
-}
-
-interface SigninData {
-  account_id: string;
-  default_organization_id: string;
-  mfa_required: boolean;
-  mfa_challenge_id: string | null;
-  access_token: string;
-  expires_in: number;
+  token_type?: string;
+  // Legacy Fastify shape, tolerated so an old payload cannot crash sign-in.
+  account_id?: string | number;
+  default_organization_id?: string | number;
+  expires_in?: number;
 }
 
 interface AccountData {
@@ -45,6 +50,29 @@ interface AccountData {
   auth_provider?: string;
   has_password?: boolean;
   created_at: string;
+}
+
+function sessionFromLaravelAuth(
+  data: LaravelAuthData,
+  fallback: { email?: string; name?: string; authProvider?: string } = {}
+): AuthSession {
+  const accountId = data.user?.id ?? data.account_id;
+  const organizationId = data.organization?.id ?? data.default_organization_id;
+  if (accountId === undefined || !data.access_token) {
+    throw new Error("Unexpected sign-in response from the server. Please try again.");
+  }
+  const email = data.user?.email || fallback.email || "";
+  return {
+    account_id: String(accountId),
+    email,
+    name: data.user?.name || fallback.name || (email ? email.split("@")[0] : undefined),
+    avatar_url: data.user?.avatar_url,
+    default_organization_id: organizationId !== undefined && organizationId !== null ? String(organizationId) : "",
+    access_token: data.access_token,
+    expires_in: data.expires_in,
+    auth_provider: fallback.authProvider,
+    has_password: fallback.authProvider === "google" ? false : true,
+  };
 }
 
 // In-memory auth cache with subscriber notification
@@ -66,10 +94,17 @@ function isSameAuthSession(a: AuthSession | null, b: AuthSession | null): boolea
   );
 }
 
+function applySessionToApi(session: AuthSession | null): void {
+  api.setAccessToken(session?.access_token);
+  api.setActiveOrgId(session?.default_organization_id || undefined);
+}
+
 export function isTokenExpired(token?: string, bufferSeconds: number = 30): boolean {
   if (!token) return true;
   try {
     const parts = token.split(".");
+    // Sanctum tokens are opaque ("id|hash"), not JWTs: no client-side expiry.
+    // A revoked/expired token surfaces as a 401, which clears the session.
     if (parts.length !== 3) return false;
     const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const jsonStr = decodeURIComponent(
@@ -86,22 +121,19 @@ export function isTokenExpired(token?: string, bufferSeconds: number = 30): bool
   }
 }
 
+// Same-origin tab sync only (BroadcastChannel + storage events). Sessions
+// are never broadcast with postMessage("*") and never accepted from
+// arbitrary window messages: any page could otherwise inject or steal one.
 let authChannel: BroadcastChannel | null = null;
 if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
   try {
     authChannel = new BroadcastChannel("lmn_auth_channel");
     authChannel.onmessage = (event) => {
       if (event.data?.type === "SESSION_SYNC") {
-        const next = event.data.session || null;
+        const next = (event.data.session as AuthSession | null) || null;
         if (isSameAuthSession(next, currentSession)) return;
         currentSession = next;
-        if (next?.access_token) {
-          api.setAccessToken(next.access_token);
-          api.setActiveOrgId(next.default_organization_id);
-        } else {
-          api.setAccessToken(undefined);
-          api.setActiveOrgId(undefined);
-        }
+        applySessionToApi(next);
         notifySubscribers();
       }
     };
@@ -114,87 +146,73 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key === AUTH_STORAGE_KEY) {
       try {
-        const next = event.newValue ? JSON.parse(event.newValue) : null;
+        const next = event.newValue ? (JSON.parse(event.newValue) as AuthSession) : null;
         if (isSameAuthSession(next, currentSession)) return;
         currentSession = next;
-        if (next?.access_token) {
-          api.setAccessToken(next.access_token);
-          api.setActiveOrgId(next.default_organization_id);
-        } else {
-          api.setAccessToken(undefined);
-          api.setActiveOrgId(undefined);
-        }
+        applySessionToApi(next);
         notifySubscribers();
       } catch {
         // ignore
       }
     }
   });
-
-  window.addEventListener("message", (event) => {
-    if (event.data?.type === "LMN_AUTH_SYNC_EVENT" && event.data.session) {
-      const next = event.data.session;
-      if (next?.access_token && next.account_id) {
-        if (!isSameAuthSession(next, currentSession)) {
-          setStoredAuth(next);
-        }
-      }
-    } else if (event.data?.type === "LMN_AUTH_LOGOUT_EVENT") {
-      if (currentSession !== null) {
-        setStoredAuth(null);
-      }
-    }
-  });
 }
 
+// Extension surfaces (popup / sidepanel / app tab) sync through
+// chrome.storage.local, which is only readable inside the extension.
+if (typeof chrome !== "undefined" && chrome?.storage?.onChanged?.addListener) {
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !changes[AUTH_STORAGE_KEY]) return;
+      const next = (changes[AUTH_STORAGE_KEY].newValue as AuthSession | undefined) || null;
+      if (isSameAuthSession(next, currentSession)) return;
+      currentSession = next;
+      applySessionToApi(next);
+      // Keep this surface's localStorage mirror in step without re-writing
+      // chrome.storage (which would loop back through onChanged).
+      try {
+        if (typeof window !== "undefined" && window.localStorage) {
+          if (next) window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(next));
+          else window.localStorage.removeItem(AUTH_STORAGE_KEY);
+        }
+      } catch {
+        // ignore
+      }
+      notifySubscribers();
+    });
+  } catch {
+    // ignore
+  }
+}
+
+// A 401 from the Laravel API means the Sanctum token is dead: drop the
+// stored session so the UI falls back to local-first / sign-in state.
+api.setUnauthorizedHandler(() => {
+  if (currentSession) {
+    setStoredAuth(null);
+  }
+});
+
 /**
- * Ingests auth_sync tokens passed via URL fragment or query parameter
- * when transitioning between extension and web dashboard.
+ * Deprecated: sessions used to be passed between extension and web via a
+ * `#auth_sync=` URL fragment. Tokens in URLs leak into history/logs, so
+ * they are no longer ingested. Any leftover parameter is stripped from
+ * the address bar and ignored. Session sync now happens through
+ * chrome.storage.local (extension) and same-origin storage events (web).
  */
 export function ingestUrlAuthSync(): AuthSession | null {
   if (typeof window === "undefined" || !window.location) return null;
-
   try {
-    const hash = window.location.hash || "";
-    const search = window.location.search || "";
-
-    let syncRaw: string | null = null;
-    if (hash.includes("auth_sync=")) {
-      const match = hash.match(/auth_sync=([^&]+)/);
-      if (match && match[1]) syncRaw = decodeURIComponent(match[1]);
-    } else if (search.includes("auth_sync=")) {
-      const params = new URLSearchParams(search);
-      syncRaw = params.get("auth_sync");
+    if (window.location.hash.includes("auth_sync=") || window.location.search.includes("auth_sync=")) {
+      let cleanSearch = window.location.search.replace(/[?&]auth_sync=[^&]+/, "");
+      if (cleanSearch.startsWith("&")) cleanSearch = `?${cleanSearch.slice(1)}`;
+      let cleanHash = window.location.hash.replace(/[#&]auth_sync=[^&]+/, "");
+      if (cleanHash.startsWith("&")) cleanHash = `#${cleanHash.slice(1)}`;
+      if (cleanHash === "#") cleanHash = "";
+      window.history?.replaceState(null, "", `${window.location.pathname}${cleanSearch}${cleanHash}`);
     }
-
-    if (syncRaw) {
-      const parsed = JSON.parse(syncRaw);
-      if (
-        parsed &&
-        typeof parsed.access_token === "string" &&
-        typeof parsed.account_id === "string"
-      ) {
-        setStoredAuth(parsed);
-
-        try {
-          if (window.history && window.history.replaceState) {
-            let cleanSearch = window.location.search.replace(/[?&]auth_sync=[^&]+/, "");
-            if (cleanSearch.startsWith("&")) cleanSearch = `?${cleanSearch.slice(1)}`;
-            let cleanHash = window.location.hash.replace(/[#&]auth_sync=[^&]+/, "");
-            if (cleanHash.startsWith("&")) cleanHash = `#${cleanHash.slice(1)}`;
-            if (cleanHash === "#") cleanHash = "";
-            const cleanUrl = `${window.location.pathname}${cleanSearch}${cleanHash}`;
-            window.history.replaceState(null, "", cleanUrl);
-          }
-        } catch {
-          // ignore history update failures
-        }
-
-        return parsed;
-      }
-    }
-  } catch (err) {
-    console.warn("Failed to ingest auth_sync payload:", err);
+  } catch {
+    // ignore history update failures
   }
   return null;
 }
@@ -206,11 +224,14 @@ export function getStoredAuth(): AuthSession | null {
   try {
     const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.access_token === "string" && typeof parsed.account_id === "string") {
+    const parsed = JSON.parse(raw) as AuthSession;
+    if (parsed && typeof parsed.access_token === "string" && parsed.account_id != null) {
+      parsed.account_id = String(parsed.account_id);
+      if (parsed.default_organization_id != null) {
+        parsed.default_organization_id = String(parsed.default_organization_id);
+      }
       currentSession = parsed;
-      api.setAccessToken(parsed.access_token);
-      api.setActiveOrgId(parsed.default_organization_id);
+      applySessionToApi(parsed);
       return parsed;
     }
   } catch {
@@ -220,23 +241,26 @@ export function getStoredAuth(): AuthSession | null {
 }
 
 export function setStoredAuth(session: AuthSession | null): void {
-  if (isSameAuthSession(session, currentSession)) {
+  if (session && isSameAuthSession(session, currentSession)) {
     return;
   }
+  const hadSession = currentSession !== null;
   currentSession = session;
+  applySessionToApi(session);
+
   if (typeof window !== "undefined" && window.localStorage) {
-    if (session) {
-      window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
-      api.setAccessToken(session.access_token);
-      api.setActiveOrgId(session.default_organization_id);
-    } else {
-      window.localStorage.removeItem(AUTH_STORAGE_KEY);
-      api.setAccessToken(undefined);
-      api.setActiveOrgId(undefined);
+    try {
+      if (session) {
+        window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+      } else {
+        window.localStorage.removeItem(AUTH_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
     }
   }
 
-  // Also persist in extension storage if available
+  // Persist in extension storage so popup/sidepanel/app share the session.
   if (typeof chrome !== "undefined" && chrome?.storage?.local) {
     try {
       if (session) {
@@ -249,8 +273,8 @@ export function setStoredAuth(session: AuthSession | null): void {
     }
   }
 
-  // Synchronize across tabs using BroadcastChannel
-  if (authChannel) {
+  // Synchronize same-origin tabs using BroadcastChannel.
+  if (authChannel && (session || hadSession)) {
     try {
       authChannel.postMessage({ type: "SESSION_SYNC", session });
     } catch {
@@ -258,50 +282,26 @@ export function setStoredAuth(session: AuthSession | null): void {
     }
   }
 
-  // Bridge to content scripts and parent window
-  if (typeof window !== "undefined") {
-    try {
-      window.postMessage(
-        session
-          ? { type: "LMN_WEB_AUTH_LOGIN", session }
-          : { type: "LMN_WEB_AUTH_LOGOUT" },
-        "*"
-      );
-    } catch {
-      // ignore
-    }
+  if (session || hadSession) {
+    notifySubscribers();
   }
-
-  notifySubscribers();
 }
 
 /**
- * Automatically attempts to restore an authenticated session on the web or extension.
- * Checks in priority order:
- * 1. URL auth_sync payload (passed when opening web tabs from extension).
- * 2. In-memory session or localStorage session.
- * 3. Extension storage (if chrome.storage is available).
- * 4. Backend refresh token cookie (/auth/token with credentials include).
+ * Restores a session from local storage only (in-memory, localStorage,
+ * then chrome.storage.local). There is no refresh-cookie auto-login on
+ * the Laravel server; without a stored Sanctum token the user signs in.
  */
 export async function attemptAutoLogin(): Promise<AuthSession | null> {
-  // If we have a live valid session that is NOT expired, return it immediately
   if (currentSession && !isTokenExpired(currentSession.access_token)) {
     return currentSession;
   }
 
-  // 1. Ingest URL auth_sync
-  const urlSession = ingestUrlAuthSync();
-  if (urlSession && !isTokenExpired(urlSession.access_token)) {
-    return urlSession;
-  }
-
-  // 2. LocalStorage session
   const stored = getStoredAuth();
   if (stored && !isTokenExpired(stored.access_token)) {
     return stored;
   }
 
-  // 3. Extension storage (if running inside extension or popup)
   if (typeof chrome !== "undefined" && chrome?.storage?.local) {
     try {
       const extSession = await new Promise<AuthSession | null>((resolve) => {
@@ -310,6 +310,10 @@ export async function attemptAutoLogin(): Promise<AuthSession | null> {
         });
       });
       if (extSession?.access_token && !isTokenExpired(extSession.access_token)) {
+        extSession.account_id = String(extSession.account_id);
+        if (extSession.default_organization_id != null) {
+          extSession.default_organization_id = String(extSession.default_organization_id);
+        }
         setStoredAuth(extSession);
         return extSession;
       }
@@ -318,48 +322,7 @@ export async function attemptAutoLogin(): Promise<AuthSession | null> {
     }
   }
 
-  // 4. Try backend session refresh via HTTP-only cookie
-  try {
-    const timeoutSignal =
-      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(1500)
-        : undefined;
-
-    const res = await api.post<
-      AuthResponseEnvelope<{
-        access_token: string;
-        expires_in: number;
-        active_organization_id: string;
-      }>
-    >("/auth/token", {}, { signal: timeoutSignal } as any);
-
-    if (res.data?.access_token) {
-      api.setAccessToken(res.data.access_token);
-      api.setActiveOrgId(res.data.active_organization_id);
-
-      const accRes = await api.get<AuthResponseEnvelope<AccountData>>("/account");
-      if (accRes.data) {
-        const session: AuthSession = {
-          account_id: accRes.data.id,
-          email: accRes.data.email,
-          name: accRes.data.name || accRes.data.email.split("@")[0],
-          avatar_url: accRes.data.avatar_url,
-          default_organization_id: res.data.active_organization_id,
-          access_token: res.data.access_token,
-          expires_in: res.data.expires_in,
-          auth_provider: accRes.data.auth_provider,
-          has_password: accRes.data.has_password,
-        };
-        setStoredAuth(session);
-        return session;
-      }
-    }
-  } catch {
-    // Cookie not present or expired
-  }
-
-  // If token was expired but we have an ingested or stored profile, retain it for UI
-  return currentSession || urlSession || stored || null;
+  return currentSession || stored || null;
 }
 
 // Initialize on file import
@@ -373,21 +336,15 @@ export async function signupUser(params: {
   password: string;
   name?: string;
 }): Promise<AuthSession> {
-  const res = await api.post<AuthResponseEnvelope<SignupData>>("/auth/signup", {
+  const name = params.name?.trim() || params.email.split("@")[0];
+  const res = await api.post<AuthResponseEnvelope<LaravelAuthData>>("/auth/signup", {
+    name,
     email: params.email,
     password: params.password,
-    name: params.name,
+    password_confirmation: params.password,
   });
 
-  const session: AuthSession = {
-    account_id: res.data.account_id,
-    email: params.email,
-    name: params.name || params.email.split("@")[0],
-    default_organization_id: res.data.default_organization_id,
-    access_token: res.data.access_token,
-    expires_in: res.data.expires_in,
-  };
-
+  const session = sessionFromLaravelAuth(res.data, { email: params.email, name });
   setStoredAuth(session);
   return session;
 }
@@ -396,19 +353,12 @@ export async function signinUser(params: {
   email: string;
   password: string;
 }): Promise<AuthSession> {
-  const res = await api.post<AuthResponseEnvelope<SigninData>>("/auth/signin", {
+  const res = await api.post<AuthResponseEnvelope<LaravelAuthData>>("/auth/signin", {
     email: params.email,
     password: params.password,
   });
 
-  const session: AuthSession = {
-    account_id: res.data.account_id,
-    email: params.email,
-    default_organization_id: res.data.default_organization_id,
-    access_token: res.data.access_token,
-    expires_in: res.data.expires_in,
-  };
-
+  const session = sessionFromLaravelAuth(res.data, { email: params.email });
   setStoredAuth(session);
   return session;
 }
@@ -417,70 +367,94 @@ export async function signoutUser(): Promise<void> {
   try {
     await api.post("/auth/signout");
   } catch {
-    // Ignore network error on signout
+    // Ignore network error on signout; local session is cleared regardless.
   } finally {
     setStoredAuth(null);
   }
 }
 
 export async function fetchCurrentAccount(): Promise<AccountData> {
-  const res = await api.get<AuthResponseEnvelope<AccountData>>("/account");
+  // Laravel: GET /api/v1/user -> { data: user }
+  const res = await api.get<AuthResponseEnvelope<Record<string, unknown>>>("/user");
+  const user = res.data || {};
+  const account: AccountData = {
+    id: String(user.id ?? currentSession?.account_id ?? ""),
+    email: (user.email as string) || currentSession?.email || "",
+    name: user.name as string | undefined,
+    avatar_url: user.avatar_url as string | undefined,
+    email_verified: Boolean(user.email_verified_at ?? user.email_verified),
+    auth_provider: user.auth_provider as string | undefined,
+    has_password: user.has_password as boolean | undefined,
+    created_at: (user.created_at as string) || "",
+  };
   if (currentSession) {
     setStoredAuth({
       ...currentSession,
-      name: res.data.name || currentSession.name,
-      avatar_url: res.data.avatar_url || currentSession.avatar_url,
-      auth_provider: res.data.auth_provider || currentSession.auth_provider,
-      has_password: res.data.has_password,
+      email: account.email || currentSession.email,
+      name: account.name || currentSession.name,
+      avatar_url: account.avatar_url || currentSession.avatar_url,
+      auth_provider: account.auth_provider || currentSession.auth_provider,
+      has_password: account.has_password ?? currentSession.has_password,
     });
   }
-  return res.data;
+  return account;
 }
 
 export async function updateCurrentAccount(params: {
   name?: string;
   avatar_url?: string;
 }): Promise<AccountData> {
-  const res = await api.patch<AuthResponseEnvelope<AccountData>>("/account", params);
+  const res = await api.patch<AuthResponseEnvelope<Record<string, unknown>>>("/account", params);
+  const user = res.data || {};
   if (currentSession) {
     setStoredAuth({
       ...currentSession,
-      name: res.data.name || currentSession.name,
+      name: (user.name as string) || params.name || currentSession.name,
+      avatar_url: (user.avatar_url as string) || currentSession.avatar_url,
     });
   }
-  return res.data;
-}
-
-export interface GoogleAuthParams {
-  credential?: string;
-  token?: string;
-  email?: string;
-  name?: string;
-  avatar_url?: string;
-  mock_profile?: {
-    email: string;
-    name?: string;
-    avatar_url?: string;
-    sub?: string;
+  return {
+    id: String(user.id ?? currentSession?.account_id ?? ""),
+    email: (user.email as string) || currentSession?.email || "",
+    name: (user.name as string) || params.name,
+    avatar_url: user.avatar_url as string | undefined,
+    email_verified: Boolean(user.email_verified_at ?? user.email_verified),
+    auth_provider: user.auth_provider as string | undefined,
+    has_password: user.has_password as boolean | undefined,
+    created_at: (user.created_at as string) || "",
   };
 }
 
+export interface GoogleAuthParams {
+  /** Google ID token (JWT credential from Google Identity Services). */
+  credential?: string;
+  /** Alias for credential. Must be an ID token, not an OAuth access token. */
+  id_token?: string;
+  /** Deprecated alias; only accepted when it is a JWT ID token. */
+  token?: string;
+}
+
+function isJwt(value: string): boolean {
+  return value.split(".").length === 3;
+}
+
 /**
- * Launches the official Google Identity Services popup on the web to authenticate with Google.
+ * Obtains a real Google ID token on the web via Google Identity Services
+ * (google.accounts.id). Rejects with an honest message when the prompt
+ * cannot be shown; there is no email-only fallback.
  */
 export async function launchGoogleWebAuth(clientId: string): Promise<string> {
   if (typeof window === "undefined") {
     throw new Error("Web Google auth is only available in browser environments.");
   }
 
-  // Ensure Google Identity Services script is loaded
-  if (!(window as any).google?.accounts?.oauth2) {
+  if (!(window as any).google?.accounts?.id) {
     await new Promise<void>((resolve, reject) => {
       const existing = document.querySelector<HTMLScriptElement>(
         'script[src="https://accounts.google.com/gsi/client"]'
       );
       if (existing) {
-        if ((window as any).google?.accounts?.oauth2) return resolve();
+        if ((window as any).google?.accounts?.id) return resolve();
         existing.addEventListener("load", () => resolve(), { once: true });
         existing.addEventListener(
           "error",
@@ -501,161 +475,131 @@ export async function launchGoogleWebAuth(clientId: string): Promise<string> {
   }
 
   const google = (window as any).google;
-  if (!google?.accounts?.oauth2) {
+  if (!google?.accounts?.id) {
     throw new Error("Google Identity Services is not available.");
   }
 
   return new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (!settled) {
+        settled = true;
+        fn();
+      }
+    };
     try {
-      const tokenClient = google.accounts.oauth2.initTokenClient({
+      google.accounts.id.initialize({
         client_id: clientId,
-        scope: "openid email profile",
-        callback: (tokenRes: any) => {
-          if (tokenRes.error) {
-            reject(new Error(tokenRes.error_description || tokenRes.error));
-          } else if (tokenRes.access_token) {
-            resolve(tokenRes.access_token);
+        callback: (res: any) => {
+          if (res?.credential) {
+            done(() => resolve(res.credential));
           } else {
-            reject(new Error("No access token returned from Google."));
+            done(() => reject(new Error("No ID token returned from Google.")));
           }
         },
-        error_callback: (err: any) => {
-          reject(new Error(err?.message || "Google sign-in popup was closed or blocked."));
-        },
       });
-
-      tokenClient.requestAccessToken({ prompt: "select_account" });
+      google.accounts.id.prompt((notification: any) => {
+        if (notification?.isNotDisplayed?.() || notification?.isSkippedMoment?.()) {
+          done(() =>
+            reject(
+              new Error(
+                "Google sign-in prompt could not be shown. Please use email and password instead."
+              )
+            )
+          );
+        }
+      });
     } catch (err) {
-      reject(err);
+      done(() => reject(err));
     }
   });
 }
 
+/** Obtains a Google ID token inside the extension via chrome.identity. */
+async function launchGoogleExtensionAuth(clientId: string): Promise<string> {
+  const redirectUri = chrome.identity.getRedirectURL("oauth2");
+  const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const authUrl =
+    `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
+    `&response_type=id_token&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&scope=${encodeURIComponent("openid email profile")}&nonce=${encodeURIComponent(nonce)}`;
+
+  const responseUrl = await new Promise<string>((resolve, reject) => {
+    chrome.identity.launchWebAuthFlow({ url: authUrl, interactive: true }, (redirectResponse) => {
+      if (chrome.runtime.lastError || !redirectResponse) {
+        reject(
+          new Error(
+            chrome.runtime.lastError?.message || "Google sign-in was cancelled or failed."
+          )
+        );
+      } else {
+        resolve(redirectResponse);
+      }
+    });
+  });
+
+  const fragment = responseUrl.includes("#")
+    ? responseUrl.split("#")[1]
+    : responseUrl.split("?")[1] || "";
+  const urlParams = new URLSearchParams(fragment);
+  const error = urlParams.get("error");
+  if (error) {
+    throw new Error(`Google OAuth: ${urlParams.get("error_description") || error}`);
+  }
+  const idToken = urlParams.get("id_token");
+  if (!idToken) {
+    throw new Error("No ID token returned from Google.");
+  }
+  return idToken;
+}
+
+/**
+ * Google sign-in is only possible with a real Google ID token, verified
+ * by the server at POST /api/v1/auth/google { id_token }. Typing an
+ * email address never creates a session.
+ */
 export async function signInWithGoogle(params?: GoogleAuthParams): Promise<AuthSession> {
-  let payload: GoogleAuthParams = params ? { ...params } : {};
-
-  // If email was provided directly
-  if (params?.email && !payload.mock_profile) {
-    payload.mock_profile = {
-      email: params.email.trim().toLowerCase(),
-      name: params.name?.trim() || params.email.split("@")[0],
-      avatar_url: params.avatar_url,
-    };
+  let idToken = params?.credential || params?.id_token || undefined;
+  if (!idToken && params?.token) {
+    if (!isJwt(params.token)) {
+      throw new Error(
+        "Google sign-in requires a Google ID token. Please use the Google sign-in button, or sign in with email and password."
+      );
+    }
+    idToken = params.token;
   }
 
-  const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-
-  // If in Chrome extension with identity API and VITE_GOOGLE_CLIENT_ID is provided
-  if (!payload.credential && !payload.token && !payload.mock_profile) {
+  if (!idToken) {
+    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+    if (!clientId) {
+      throw new Error(
+        "Google sign-in is not configured (missing VITE_GOOGLE_CLIENT_ID). Please sign in with email and password."
+      );
+    }
     if (typeof chrome !== "undefined" && chrome?.identity?.launchWebAuthFlow) {
-      if (clientId) {
-        try {
-          const redirectUri = chrome.identity.getRedirectURL("oauth2");
-          const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&response_type=token&redirect_uri=${encodeURIComponent(
-            redirectUri
-          )}&scope=openid%20email%20profile`;
-
-          const responseUrl = await new Promise<string>((resolve, reject) => {
-            chrome.identity.launchWebAuthFlow(
-              { url: authUrl, interactive: true },
-              (redirectResponse) => {
-                if (chrome.runtime.lastError || !redirectResponse) {
-                  reject(chrome.runtime.lastError || new Error("Google sign-in was cancelled or failed"));
-                } else {
-                  resolve(redirectResponse);
-                }
-              }
-            );
-          });
-
-          const fragment = responseUrl.includes("#")
-            ? responseUrl.split("#")[1]
-            : responseUrl.split("?")[1] || "";
-          const urlParams = new URLSearchParams(fragment);
-          const error = urlParams.get("error");
-          if (error) {
-            const desc = urlParams.get("error_description") || error;
-            throw new Error(`Google OAuth: ${desc}`);
-          }
-          const token = urlParams.get("access_token") || urlParams.get("id_token");
-          if (token) {
-            payload = { token };
-          }
-        } catch (flowErr) {
-          console.warn("Chrome web auth flow warning:", flowErr);
-        }
-      }
+      idToken = await launchGoogleExtensionAuth(clientId);
+    } else if (typeof window !== "undefined") {
+      idToken = await launchGoogleWebAuth(clientId);
+    } else {
+      throw new Error("Google sign-in is not available in this environment.");
     }
   }
 
-  // If in Web Browser environment without chrome.identity (e.g. localhost:5173/web)
-  if (!payload.credential && !payload.token && !payload.mock_profile) {
-    const isExtension = typeof chrome !== "undefined" && Boolean(chrome?.identity?.launchWebAuthFlow);
-    if (!isExtension && clientId && typeof window !== "undefined") {
-      try {
-        const token = await launchGoogleWebAuth(clientId);
-        if (token) {
-          payload = { token };
-        }
-      } catch (webErr) {
-        console.warn("Web Google auth flow warning:", webErr);
-        const msg = webErr instanceof Error ? webErr.message : String(webErr);
-        throw new Error(msg);
-      }
+  let res: AuthResponseEnvelope<LaravelAuthData>;
+  try {
+    res = await api.post<AuthResponseEnvelope<LaravelAuthData>>("/auth/google", {
+      id_token: idToken,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.statusCode === 503) {
+      throw new Error(
+        "Google sign-in is not available on the server yet. Please sign in with email and password."
+      );
     }
+    throw err;
   }
 
-  // If still no token, check if Chrome can provide the logged-in profile email
-  if (!payload.credential && !payload.token && !payload.mock_profile) {
-    if (typeof chrome !== "undefined" && chrome?.identity?.getProfileUserInfo) {
-      try {
-        const chromeUser = await new Promise<{ email: string; id: string } | null>((resolve) => {
-          chrome.identity.getProfileUserInfo({ accountStatus: "ANY" as any }, (userInfo) => {
-            if (userInfo && userInfo.email) resolve(userInfo);
-            else resolve(null);
-          });
-        });
-        if (chromeUser?.email) {
-          payload.mock_profile = {
-            email: chromeUser.email,
-            name: chromeUser.email.split("@")[0],
-            sub: chromeUser.id,
-          };
-        }
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  if (!payload.credential && !payload.token && !payload.mock_profile?.email) {
-    throw new Error("Please enter your Google / Gmail account email to connect.");
-  }
-
-  const res = await api.post<
-    AuthResponseEnvelope<{
-      account_id: string;
-      default_organization_id: string;
-      access_token: string;
-      expires_in: number;
-      user?: {
-        email: string;
-        name?: string;
-        avatar_url?: string;
-      };
-    }>
-  >("/auth/google", payload);
-
-  const session: AuthSession = {
-    account_id: res.data.account_id,
-    email: res.data.user?.email || payload.mock_profile?.email || "user@gmail.com",
-    name: res.data.user?.name || payload.mock_profile?.name || "Google User",
-    avatar_url: res.data.user?.avatar_url || payload.mock_profile?.avatar_url,
-    default_organization_id: res.data.default_organization_id,
-    access_token: res.data.access_token,
-    expires_in: res.data.expires_in,
-  };
-
+  const session = sessionFromLaravelAuth(res.data, { authProvider: "google" });
   setStoredAuth(session);
   return session;
 }

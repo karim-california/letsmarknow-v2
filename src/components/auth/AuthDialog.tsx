@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   Check,
   CreditCard,
@@ -19,8 +19,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   useAuth,
   signInWithGoogle,
@@ -68,44 +66,15 @@ export function AuthDialog({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const hasClientId = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
-  const [googleEmail, setGoogleEmail] = useState("");
-  const [googleName, setGoogleName] = useState("");
-
-  // Auto-detect Chrome profile email if available
-  useEffect(() => {
-    if (isOpen && !session && !googleEmail) {
-      if (typeof chrome !== "undefined" && chrome?.identity?.getProfileUserInfo) {
-        try {
-          chrome.identity.getProfileUserInfo({ accountStatus: "ANY" as any }, (info) => {
-            if (info && info.email) {
-              setGoogleEmail(info.email);
-              setGoogleName(info.email.split("@")[0]);
-            }
-          });
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }, [isOpen, session, googleEmail]);
-
-  const handleGoogleSignIn = async (emailOverride?: string, nameOverride?: string) => {
+  // Google sign-in uses a real Google ID token verified by the server.
+  // There is deliberately no "type your Gmail address" path: an email
+  // address alone must never create a session.
+  const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setLoading(true);
 
     try {
-      const emailToUse = emailOverride || googleEmail.trim();
-      const nameToUse = nameOverride || googleName.trim();
-
-      const auth = await signInWithGoogle(
-        emailToUse
-          ? {
-              email: emailToUse,
-              name: nameToUse || emailToUse.split("@")[0],
-            }
-          : undefined
-      );
+      const auth = await signInWithGoogle();
 
       toast.success("Signed in with Google successfully!");
       onSuccess?.(auth);
@@ -119,19 +88,8 @@ export function AuthDialog({
     }
   };
 
-  const handleCustomSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!googleEmail.trim()) {
-      setErrorMsg("Please enter your Google email address.");
-      return;
-    }
-    handleGoogleSignIn(googleEmail.trim(), googleName.trim());
-  };
-
   const handleSignOut = async () => {
     await signout();
-    setGoogleEmail("");
-    setGoogleName("");
     toast.success("Signed out successfully");
   };
 
@@ -275,58 +233,9 @@ export function AuthDialog({
               )}
             </Button>
 
-            {/* Divider */}
-            <div className="relative flex items-center justify-center my-1">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-border/80" />
-              </div>
-              <span className="relative bg-card px-2.5 text-[10px] uppercase font-bold tracking-wider text-muted-foreground">
-                or connect with google email
-              </span>
-            </div>
-
-            {/* Direct Google Account Email Connection Form */}
-            <form onSubmit={handleCustomSubmit} className="space-y-3 pt-0.5">
-              <div className="space-y-1.5">
-                <Label htmlFor="google-email-input" className="text-xs font-medium flex items-center justify-between">
-                  <span>Your Google / Gmail Address</span>
-                  <span className="text-[10px] text-emerald-500 font-semibold">1-Click Sync</span>
-                </Label>
-                <Input
-                  id="google-email-input"
-                  type="email"
-                  required
-                  value={googleEmail}
-                  onChange={(e) => setGoogleEmail(e.target.value)}
-                  placeholder="e.g. yourname@gmail.com"
-                  className="h-9 text-xs"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="google-name-input" className="text-xs font-medium text-muted-foreground">
-                  Display Name (Optional)
-                </Label>
-                <Input
-                  id="google-name-input"
-                  type="text"
-                  value={googleName}
-                  onChange={(e) => setGoogleName(e.target.value)}
-                  placeholder="e.g. Yeasin Kabir"
-                  className="h-9 text-xs"
-                />
-              </div>
-
-              <Button
-                type="submit"
-                disabled={loading || !googleEmail.trim()}
-                className="w-full h-9 text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2"
-              >
-                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <GoogleLogo className="h-4 w-4" />}
-                <span>Connect Google Account</span>
-              </Button>
-            </form>
-
+            <p className="text-[10px] text-center text-muted-foreground px-4">
+              Prefer email and password? Use the web sign-in page instead.
+            </p>
             <p className="text-[10px] text-center text-muted-foreground px-4">
               By continuing, you agree to LetsMarkNow&apos;s Terms of Service and Privacy Policy.
             </p>
