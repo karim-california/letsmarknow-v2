@@ -1,6 +1,14 @@
 # 1-command self-update deploy script (bypasses cPanel login after initial bootstrap).
-# Builds a FLAT zip (app contents at zip root); the endpoint extracts it over
-# the letsmarknow/ folder on cPanel (document root letsmarknow/public).
+# Builds a FLAT zip (app contents at zip root) via deploy-cpanel.ps1
+# -Flat -SkipEnv, which also builds the old web UI (root
+# VITE_API_URL=/api/v1 npm run build:web, dist\web copied into
+# server\public\webapp\), so the flat zip includes public/webapp/**.
+# The endpoint extracts it over the letsmarknow/ folder on cPanel
+# (document root letsmarknow/public), preserving .env, storage/ and any
+# SQLite database. Webapp files extract over public/webapp/; stale hashed
+# assets from older builds may remain because the endpoint cannot delete
+# files - acceptable, the new index.html references the new hashes.
+# This file must stay pure ASCII (PowerShell 5.1 reads it as ANSI).
 # Reads LMN_DEPLOY_TOKEN from .env.local (gitignored, auto-written by
 # deploy-cpanel on first build), then .env, or $env:LMN_DEPLOY_TOKEN.
 # Root .env is tracked in this repo: never put the token there.
@@ -57,7 +65,7 @@ if ($VerifyOnly) {
 }
 
 if (-not $SkipBuild) {
-    Write-Host "[1/2] Building flat letsmarknow-deploy.zip..."
+    Write-Host "[1/2] Building flat letsmarknow-deploy.zip (includes old web UI in public/webapp)..."
     Push-Location $Root
     try {
         & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '..\deploy-cpanel.ps1') -Flat -SkipEnv -Output letsmarknow-deploy.zip

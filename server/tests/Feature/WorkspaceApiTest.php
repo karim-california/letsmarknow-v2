@@ -396,23 +396,32 @@ class WorkspaceApiTest extends TestCase
         $this->createItem($token, $collection->id, [
             'title' => 'Other Link', 'url' => 'https://example.com/other',
         ]);
+        $this->createWebAppFixture();
 
-        $user = User::where('email', 'alice@example.com')->firstOrFail();
-        $this->actingAs($user)->get('/app?q=needle')
-            ->assertOk()
-            ->assertSee('Needle Haystack')
-            ->assertDontSee('Other Link');
+        // Legacy dashboard path redirects to the SPA (query preserved);
+        // the SPA dashboard searches/creates via the API.
+        $this->get('/app?q=needle')->assertRedirect('/web/app?q=needle');
+        $this->get('/web/app')->assertOk()->assertSee(self::WEBAPP_FIXTURE_MARKER);
 
-        $this->actingAs($user)->get('/app')
-            ->assertOk()
-            ->assertSee('Needle Haystack')
-            ->assertSee('Other Link');
+        $search = $this->withToken($token)->getJson('/api/v1/search?q=needle')
+            ->assertOk()->json('data');
+        $this->assertCount(1, $search['items']);
+        $this->assertSame('Needle Haystack', $search['items'][0]['title']);
 
-        $this->actingAs($user)->post('/app/items', [
+        $this->withToken($token)->getJson("/api/v1/items?collection_id={$collection->id}")
+            ->assertOk()->assertJsonCount(2, 'data');
+
+        // No POST web create; API create still works.
+        $this->post('/app/items', [
             'collection_id' => $collection->id,
             'title' => 'Web Created',
             'url' => 'https://example.com/web-created',
-        ])->assertRedirect();
+        ])->assertNotFound();
+
+        $this->createItem($token, $collection->id, [
+            'title' => 'Web Created',
+            'url' => 'https://example.com/web-created',
+        ]);
         $this->assertDatabaseHas('items', ['title' => 'Web Created']);
     }
 }

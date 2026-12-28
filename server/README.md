@@ -1,12 +1,16 @@
-# LetsMarkNow server (Laravel + Inertia)
+# LetsMarkNow server (Laravel API + old web UI)
 
-One Laravel app serving the backend API and the web UI together, built for
-cPanel shared hosting: one subdomain, document root `letsmarknow/public`,
-PHP 8.2+, and a single cron job. The deploy zip is fully automated: one
-command builds it, and after extract + document root the site just works
-(SQLite database auto-created, migrations auto-run). No MySQL creation,
-no manual `.env` editing, no Terminal. Node is needed only at build time
-on your own machine, never on cPanel. There is no long-running worker.
+One Laravel app serving the backend API and the old `src/web` web UI
+together, built for cPanel shared hosting: one subdomain, document root
+`letsmarknow/public`, PHP 8.2+, and a single cron job. Visitors see the
+old web UI (the `src/web` SPA, built into `public/webapp/` at deploy
+time) at `/web/*`; `/` redirects there. The Inertia pages are no longer
+routed and are not built for deploy. The deploy zip is fully automated:
+one command builds it, and after extract + document root the site just
+works (SQLite database auto-created, migrations auto-run). No MySQL
+creation, no manual `.env` editing, no Terminal. Node is needed only at
+build time on your own machine, never on cPanel. There is no
+long-running worker.
 
 > **Status: not live yet.** Nothing has been deployed to cPanel yet.
 > The deploy zip unzips into ONE folder, `letsmarknow/`, holding the
@@ -16,10 +20,13 @@ on your own machine, never on cPanel. There is no long-running worker.
 > The old Fastify `../backend` is untouched and stays until this reaches
 > parity and is proven live.
 
-Stack: Laravel 13, PHP 8.2+ (developed on 8.3), Inertia.js + React +
-Tailwind 4, Sanctum bearer tokens for the Chrome extension, session cookie
-for the web UI, SQLite everywhere by default (MySQL is an optional
-override, see below).
+Stack: Laravel 13, PHP 8.2+ (developed on 8.3), the old React `src/web`
+SPA served from `public/webapp/` under `/web/*` (talking to the
+same-origin `/api/v1`), Sanctum bearer tokens for the Chrome extension
+and the web UI, SQLite everywhere by default (MySQL is an optional
+override, see below). The former Inertia pages remain in the repo but
+are no longer routed; deploy does not run the server npm build and does
+not ship `public/build`.
 
 Data hierarchy: Organization > Space > Collection > Group > Item, plus tags.
 
@@ -32,27 +39,54 @@ cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 php artisan key:generate
 touch database/database.sqlite   # Windows: New-Item database/database.sqlite
 php artisan migrate
-npm install
-npm run build                 # or: npm run dev (hot reload, second terminal)
-php artisan serve             # http://127.0.0.1:8000
+cd ..
+npm install                   # repo root, only if node_modules is missing
+VITE_API_URL=/api/v1 npm run build:web
+# Windows PowerShell: $env:VITE_API_URL='/api/v1'; npm run build:web
+rm -rf server/public/webapp && mkdir -p server/public/webapp
+cp -R dist/web/. server/public/webapp/ && rm -f server/public/webapp/manifest.json
+# Windows PowerShell: Remove-Item server\public\webapp -Recurse -Force -ErrorAction SilentlyContinue;
+#   New-Item -ItemType Directory server\public\webapp -Force | Out-Null;
+#   Get-ChildItem dist\web -Force | Copy-Item -Destination server\public\webapp -Recurse -Force;
+#   Remove-Item server\public\webapp\manifest.json -Force -ErrorAction SilentlyContinue
+cd server
+php artisan serve             # http://127.0.0.1:8000 -> redirects to /web/*
 ```
 
-Signing up (web `/signup` or API) provisions an organization, a "Personal"
-space, and a "Quick Saves" collection for the new user.
+That is exactly what `deploy-cpanel` does for the web UI (root
+`build:web` with same-origin `VITE_API_URL=/api/v1`, Google client id
+still from the root `.env`, `dist/web` copied into
+`server/public/webapp/`); there is no server `npm run build` step any
+more. Re-run the web build + copy after changing `src/web`.
+
+Signing up (web `/web/signup` or API) provisions an organization, a
+"Personal" space, and a "Quick Saves" collection for the new user.
 
 Tests: `php artisan test` (SQLite in-memory, no frontend build needed).
 
 ## Web routes
 
+Visitors get the old `src/web` SPA. Laravel serves its built files from
+`public/webapp/` under `/web/*` and the SPA talks to the same-origin
+`/api/v1`. The former Inertia pages (`/login`, `/app`, `/account`, ...
+as server-rendered routes) are no longer routed — use the `/web/*`
+equivalents.
+
 | Route | What |
 | --- | --- |
-| `/` | Landing page |
-| `/login`, `/signup`, `/logout` | Session auth |
-| `/app` | Dashboard (auth): spaces, collections, groups, items |
-| `/account`, `/settings`, `/team`, `/billing` | Account, settings, members/invites, billing pages (auth) |
-| `/import-export` | Import/export UI (auth) |
-| `/invite/{token}` | Invite landing page |
-| `/share/{slug}` | Public share page (password unlock if set) |
+| `/` | Redirects to the old web UI at `/web/` |
+| `/web/*` | Old `src/web` SPA (landing, login, signup, dashboard, account/settings/team/billing, import/export, share and invite screens as implemented in `src/web`) |
+| `/web/login` | Login; prefilled with the default demo user while `DEMO_USER_ENABLED=true` (see First upload) |
+| `/api/v1/*` | JSON API (below), also used by the Chrome extension |
+
+The Google button in the old UI only works when the site's origin is
+authorized for the Google client: in Google Cloud Console, add
+`https://letsmarknow.riseup-asia.co` (and `http://127.0.0.1:8000` /
+`http://localhost:8000` for local testing) to the OAuth client's
+**Authorized JavaScript origins**. The client id is baked into the SPA
+at build time from `VITE_GOOGLE_CLIENT_ID` in the repo-root `.env` and
+must match the server's `GOOGLE_CLIENT_ID`; after changing either,
+rebuild and redeploy.
 
 ## API overview (`/api/v1`)
 
@@ -80,7 +114,10 @@ endpoint list — the route definitions live in `routes/api.php` plus the
 Honest limits, by design:
 
 - **Google sign-in is optional.** It only works when `GOOGLE_CLIENT_ID` is
-  set in `.env` (see below); left empty, the endpoint fails closed.
+  set in the server `.env`, `VITE_GOOGLE_CLIENT_ID` (same id) was in the
+  repo-root `.env` at web-build time, and the site origin is an
+  Authorized JavaScript origin for that client (see Web routes); left
+  empty, the endpoint fails closed.
 - **Billing has no provider yet.** No payment provider is integrated and
   there is no fake checkout: with `BILLING_PROVIDER` empty, checkout returns
   `503 provider_not_configured`. The old Fastify fake billing/licensing was
@@ -151,7 +188,14 @@ does.
    ./deploy-cpanel.sh
    ```
 
-   On the first build this automatically:
+   Every build automatically runs `composer install --no-dev` in
+   `server/`, builds the old web UI from the repo root
+   (`VITE_API_URL=/api/v1 npm run build:web`, Google client id from the
+   root `.env`; root dependencies are installed first only if root
+   `node_modules` is missing), and copies `dist/web` into
+   `server/public/webapp/` (stale webapp cleaned first, `manifest.json`
+   removed if present) so the zip includes `public/webapp/**`. There is
+   no server Inertia build. On the first build it also automatically:
    - generates the production `server/.env` if missing or still a
      placeholder (SQLite, random `APP_KEY`,
      `APP_URL=https://letsmarknow.riseup-asia.co`) and saves it locally
@@ -169,8 +213,8 @@ does.
    the zip** (it contains `letsmarknow/.env` secrets and the deploy-auth
    hash). Unzipping creates one folder, `letsmarknow/`, with everything
    inside: `app/`, `public/`, `vendor/`, `artisan`, `.env`,
-   `database/migrations`, `version.json`, `public/build`. Point the
-   subdomain document root at `letsmarknow/public`.
+   `database/migrations`, `version.json`, `public/webapp` (the old web
+   UI). Point the subdomain document root at `letsmarknow/public`.
 3. Open `https://letsmarknow.riseup-asia.co/` once. The SQLite database
    file (`letsmarknow/database/database.sqlite`, folders included) is
    **auto-created**, and pending migrations plus the idempotent
@@ -180,9 +224,10 @@ does.
    migration files arrive or the database file is deleted.
    The seed also creates the **default demo user**
    `demo@riseup-asia.co` / `LetsMarkNow@123` (organization, Personal
-   space, Quick Saves, sample items), and `/login` is prefilled with it
-   for easy first login. **Warning: this is a public default login** —
-   anyone can sign in as the demo user. Change its password after login
+   space, Quick Saves, sample items), and the old web UI login at
+   `/web/login` is prefilled with it for easy first login (`/` redirects
+   to `/web/`). **Warning: this is a public default login** — anyone can
+   sign in as the demo user. Change its password after login
    (seeding never resets it) or set `DEMO_USER_ENABLED=false` in `.env`
    before real users arrive; that also removes the login prefill.
 4. Verify the endpoint answers with your token (from the repo root):
@@ -196,8 +241,8 @@ does.
    ```
 
    Expect `"is_success": true`, `"is_zip_supported": true` and the
-   version from `server/version.json`. Also check `/` and
-   `/api/v1/health`.
+   version from `server/version.json`. Also check `/` (redirects to the
+   old web UI at `/web/*`) and `/api/v1/health`.
 
 ### Troubleshooting: "still setting up its database" 503
 
@@ -229,7 +274,9 @@ that does not exist. Two fixes, either one:
 ```
 
 This builds a **flat** zip (`deploy-cpanel -Flat -SkipEnv`: app
-contents at the zip root, no `.env`, no database, no deploy-auth) and
+contents at the zip root, no `.env`, no database, no deploy-auth;
+the same build step rebuilds the old web UI and the zip includes
+`public/webapp/**`) and
 posts it to `POST /api/v1/system/self-update` with the deploy token
 (`LMN_DEPLOY_TOKEN` / `LMN_DEPLOY_URL` from repo-root `.env.local`,
 then `.env`, or the environment; default URL
@@ -242,7 +289,10 @@ constant-time hash compare), rejects unsafe paths and zips missing
 `artisan`, `public/index.php` or `vendor/autoload.php` before
 extracting anything, then extracts over the `letsmarknow/` folder **preserving
 `.env`, all of `storage/` (including `deploy-auth.json`) and any
-SQLite database**, runs `php artisan migrate --force`, clears
+SQLite database**. The webapp files extract over `public/webapp/`;
+stale hashed assets from older builds may remain because the endpoint
+cannot delete files — acceptable, the new `index.html` references the
+new hashes. It then runs `php artisan migrate --force`, clears
 config/route/view caches, and reports `extracted_count`,
 `skipped_protected_count`, the migrate result and the new version.
 Maintenance mode is on during extract+migrate and always switched
@@ -275,7 +325,12 @@ The extension reads its API base from `VITE_API_URL` in the repo-root
 VITE_API_URL=https://letsmarknow.riseup-asia.co/api/v1
 ```
 
-and rebuild the extension. If Google sign-in is enabled, also set
+and rebuild the extension. This root `.env` value is for the extension
+only: the deploy build overrides it with same-origin
+`VITE_API_URL=/api/v1` for the old web UI, so the two never fight. If
+Google sign-in is enabled, also set
 `VITE_GOOGLE_CLIENT_ID` in the same file to the same client ID as the
-server's `GOOGLE_CLIENT_ID`. The extension already defaults to that URL; it will start working
+server's `GOOGLE_CLIENT_ID` (the web UI build picks it up from there,
+and the site origin must be an Authorized JavaScript origin — see Web
+routes). The extension already defaults to that URL; it will start working
 against the real server as soon as the first manual upload is live.

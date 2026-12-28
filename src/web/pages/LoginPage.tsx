@@ -9,10 +9,32 @@ import { signinUser } from "@/lib/authStore";
 import { ApiError } from "@/lib/apiClient";
 import { AuthDialog, GoogleLogo } from "@/components/auth/AuthDialog";
 
+interface DemoLogin {
+  email: string;
+  password: string;
+}
+
+/**
+ * Laravel injects window.__LMN_DEMO__ = { email, password } into the SPA
+ * shell only when DEMO_USER_ENABLED is on (same demo account the Inertia
+ * login prefills). Absent/invalid => blank form, no note.
+ */
+function readDemoLogin(): DemoLogin | null {
+  if (typeof window === "undefined") return null;
+  const demo = (window as unknown as { __LMN_DEMO__?: unknown }).__LMN_DEMO__;
+  if (!demo || typeof demo !== "object") return null;
+  const { email, password } = demo as Partial<DemoLogin>;
+  if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
+    return null;
+  }
+  return { email, password };
+}
+
 export default function LoginPage() {
   const navigate = useNavigate();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [demoLogin] = useState<DemoLogin | null>(readDemoLogin);
+  const [email, setEmail] = useState(demoLogin?.email ?? "");
+  const [password, setPassword] = useState(demoLogin?.password ?? "");
   const [isLoading, setIsLoading] = useState(false);
   const [isAuthDialogOpen, setIsAuthDialogOpen] = useState(false);
 
@@ -50,6 +72,12 @@ export default function LoginPage() {
         </div>
 
         <div className="rounded-xl border border-border bg-card p-6 space-y-4 shadow-sm">
+          {demoLogin && (
+            <p className="rounded bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
+              Demo account prefilled for easy login. Change its password after login, or
+              disable it with DEMO_USER_ENABLED=false before real users arrive.
+            </p>
+          )}
           {/* Primary Google Sign-In */}
           <Button
             type="button"

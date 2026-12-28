@@ -1,7 +1,6 @@
 <?php
 
 use App\Http\Middleware\AutoMigrate;
-use App\Http\Middleware\HandleInertiaRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -18,9 +17,10 @@ return Application::configure(basePath: dirname(__DIR__))
         // First, before session/cache: auto-run pending migrations on a
         // fresh cPanel extract (no manual Terminal migrate step).
         $middleware->prepend(AutoMigrate::class);
-        $middleware->web(append: [HandleInertiaRequests::class]);
-        $middleware->redirectGuestsTo('/login');
-        $middleware->redirectUsersTo('/app');
+        // Web UI is the old SPA under /web/* (routes/web.php); the former
+        // Inertia pages are no longer routed, so no Inertia middleware.
+        $middleware->redirectGuestsTo('/web/login');
+        $middleware->redirectUsersTo('/web/app');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

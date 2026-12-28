@@ -266,8 +266,10 @@ class ImportExportTest extends TestCase
             ->assertUnauthorized();
         $this->getJson('/api/v1/export?format=json')->assertUnauthorized();
         $this->postJson('/api/v1/export', ['format' => 'json'])->assertUnauthorized();
-        $this->get('/import-export')->assertRedirect('/login');
-        $this->get('/import-export/download?format=json')->assertRedirect('/login');
+        // Legacy path redirects to the SPA; the old web download
+        // endpoint is gone (the SPA exports via /api/v1/export).
+        $this->get('/import-export')->assertRedirect('/web/import-export');
+        $this->get('/import-export/download?format=json')->assertNotFound();
     }
 
     public function test_export_html_and_markdown_contain_items(): void
@@ -315,30 +317,32 @@ class ImportExportTest extends TestCase
 
     public function test_web_preview_commit_and_download_flow(): void
     {
-        $this->signup();
-        $user = User::where('email', 'alice@example.com')->firstOrFail();
-        $this->actingAs($user);
+        $token = $this->signup();
+        $this->createWebAppFixture();
 
-        $this->get('/import-export')->assertOk();
+        $this->get('/import-export')->assertRedirect('/web/import-export');
+        $this->get('/web/import-export')->assertOk()->assertSee(self::WEBAPP_FIXTURE_MARKER);
+
+        // No POST web endpoints; the SPA previews/commits via the API.
+        $this->post('/import-export/preview', [])->assertNotFound();
+        $this->post('/import-export/commit', [])->assertNotFound();
 
         $csv = "title,url,collection,group,description,tags\n"
             ."Web One,https://example.com/web-one,Reading,,,\n";
         $file = UploadedFile::fake()->createWithContent('import.csv', $csv);
 
-        $this->post('/import-export/preview', ['file' => $file])
-            ->assertRedirect('/import-export')
-            ->assertSessionHas('import_preview')
-            ->assertSessionHas('import_content');
+        $this->withToken($token)->post('/api/v1/import/preview', ['file' => $file])
+            ->assertOk()
+            ->assertJsonPath('data.counts.items', 1);
         $this->assertSame(0, Item::count());
 
-        // Commit uses the session-stashed content; no re-upload needed.
-        $this->post('/import-export/commit', ['dedupe' => true])
-            ->assertRedirect('/import-export')
-            ->assertSessionHas('import_result')
-            ->assertSessionMissing('import_content');
+        $this->withToken($token)->postJson('/api/v1/import/commit', [
+            'format' => 'csv', 'content' => $csv, 'dedupe' => true,
+        ])->assertOk()
+            ->assertJsonPath('data.created.items', 1);
         $this->assertDatabaseHas('items', ['title' => 'Web One', 'url' => 'https://example.com/web-one']);
 
-        $download = $this->get('/import-export/download?format=json');
+        $download = $this->withToken($token)->get('/api/v1/export?format=json');
         $download->assertOk()->assertDownload();
         $this->assertStringContainsString('https://example.com/web-one', $download->getContent());
     }

@@ -4,25 +4,51 @@ import { Check, Chrome, LayoutDashboard, UserCheck, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { acceptOrgInvite } from "@/lib/orgStore";
+import { ApiError } from "@/lib/apiClient";
+import { useAuth } from "@/lib/authStore";
 
 export default function InviteAcceptancePage() {
   const { inviteId } = useParams();
   const navigate = useNavigate();
+  const { session } = useAuth();
   const [accepted, setAccepted] = useState(false);
+  const [isAccepting, setIsAccepting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [needsLogin, setNeedsLogin] = useState(false);
 
   const handleAccept = async () => {
-    try {
-      if (inviteId) {
-        await acceptOrgInvite(inviteId);
-      }
-    } catch {
-      // Graceful fallback for offline demo links
+    if (!inviteId) {
+      setError("This invite link is missing its token.");
+      return;
     }
-    setAccepted(true);
-    toast.success("Joined workspace successfully! Redirecting...");
-    setTimeout(() => {
-      navigate("/web/account");
-    }, 1500);
+    if (!session) {
+      // Laravel accept requires an authenticated user whose email matches
+      // the invite; there is no anonymous/demo acceptance.
+      setNeedsLogin(true);
+      setError("Sign in with the email address this invite was sent to, then open this link again.");
+      return;
+    }
+    setIsAccepting(true);
+    setError(null);
+    setNeedsLogin(false);
+    try {
+      await acceptOrgInvite(inviteId);
+      setAccepted(true);
+      toast.success("Joined workspace successfully! Redirecting...");
+      setTimeout(() => {
+        navigate("/web/account");
+      }, 1500);
+    } catch (err: unknown) {
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "Failed to accept this invitation. The link may be invalid or expired.";
+      setError(message);
+      setNeedsLogin(err instanceof ApiError && err.statusCode === 401);
+      toast.error(message);
+    } finally {
+      setIsAccepting(false);
+    }
   };
 
   return (
@@ -35,7 +61,7 @@ export default function InviteAcceptancePage() {
         <div className="space-y-2">
           <h1 className="text-2xl font-bold tracking-tight">You&apos;re invited to join LetsMarkNow</h1>
           <p className="text-xs text-muted-foreground">
-            Alex Chen invited you to collaborate on the <strong>Engineering & Design</strong> workspace.
+            You have been invited to collaborate on a LetsMarkNow workspace.
           </p>
         </div>
 
@@ -43,8 +69,10 @@ export default function InviteAcceptancePage() {
           <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/30 border border-border/60">
             <Users className="h-5 w-5 text-primary" />
             <div>
-              <p className="font-semibold text-foreground">Engineering & Design</p>
-              <p className="text-[11px] text-muted-foreground">Role: Member &bull; 12 shared collections</p>
+              <p className="font-semibold text-foreground">Workspace invitation</p>
+              <p className="text-[11px] text-muted-foreground">
+                Sign in with the invited email address to accept.
+              </p>
             </div>
           </div>
 
@@ -52,13 +80,24 @@ export default function InviteAcceptancePage() {
             By accepting, you will get access to all shared spaces, collections, and bookmarks in this workspace.
           </p>
 
+          {error && (
+            <div className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3">
+              <p className="text-destructive">{error}</p>
+              {needsLogin && (
+                <Link to="/web/login" className="font-semibold text-primary hover:underline">
+                  Sign in to accept this invitation
+                </Link>
+              )}
+            </div>
+          )}
+
           <Button
             onClick={handleAccept}
-            disabled={accepted}
+            disabled={accepted || isAccepting}
             className="w-full text-xs font-semibold h-10 gap-2"
           >
             {accepted ? <Check className="h-4 w-4 text-emerald-400" /> : <UserCheck className="h-4 w-4" />}
-            {accepted ? "Invitation Accepted!" : "Accept Invitation & Join Team"}
+            {accepted ? "Invitation Accepted!" : isAccepting ? "Accepting..." : "Accept Invitation & Join Team"}
           </Button>
         </div>
 

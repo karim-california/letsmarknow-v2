@@ -45,6 +45,37 @@ export interface BackendHealthResponse {
  */
 export const DEFAULT_API_URL = "https://letsmarknow.riseup-asia.co/api/v1";
 
+/** Same-origin API base used when the old web UI is served by Laravel. */
+export const SAME_ORIGIN_API_URL = "/api/v1";
+
+/**
+ * Resolve the API base:
+ * 1. VITE_API_URL when set (deploy builds the web UI with /api/v1).
+ * 2. Same-origin /api/v1 when running as the Laravel-served web UI
+ *    (http(s) page under /web...), so a build without the env var still
+ *    talks to the server that served it instead of production.
+ * 3. The absolute production default otherwise — notably the extension
+ *    (chrome-extension: pages), which has no same-origin API.
+ */
+export function resolveApiBaseUrl(
+  envUrl: string | undefined,
+  location: { protocol: string; pathname: string } | undefined =
+    typeof window !== "undefined" ? window.location : undefined
+): string {
+  const fromEnv = envUrl?.trim();
+  if (fromEnv) {
+    return fromEnv.replace(/\/+$/, "");
+  }
+  if (
+    location &&
+    (location.protocol === "http:" || location.protocol === "https:") &&
+    location.pathname.startsWith("/web")
+  ) {
+    return SAME_ORIGIN_API_URL;
+  }
+  return DEFAULT_API_URL;
+}
+
 type UnauthorizedHandler = () => void;
 
 class ApiClient {
@@ -54,7 +85,7 @@ class ApiClient {
   private onUnauthorized?: UnauthorizedHandler;
 
   constructor() {
-    this.baseUrl = (import.meta.env.VITE_API_URL || DEFAULT_API_URL).replace(/\/+$/, "");
+    this.baseUrl = resolveApiBaseUrl(import.meta.env.VITE_API_URL);
   }
 
   public setBaseUrl(url: string): void {
@@ -81,19 +112,20 @@ class ApiClient {
     this.onUnauthorized = handler;
   }
 
-  public async request<T>(
-    endpoint: string,
-    options: RequestInit & { idempotencyKey?: string } = {}
-  ): Promise<T> {
-    const url = endpoint.startsWith("http")
+  private buildUrl(endpoint: string): string {
+    return endpoint.startsWith("http")
       ? endpoint
       : `${this.baseUrl}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
+  }
 
+  private buildHeaders(options: RequestInit & { idempotencyKey?: string }): Headers {
     const headers = new Headers(options.headers || {});
     if (!headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    headers.set("Accept", "application/json");
+    if (!headers.has("Accept")) {
+      headers.set("Accept", "application/json");
+    }
     headers.set("X-Client", "web/0.2.11");
 
     if (this.accessToken && !headers.has("Authorization")) {
@@ -107,62 +139,76 @@ class ApiClient {
     if (options.idempotencyKey) {
       headers.set("Idempotency-Key", options.idempotencyKey);
     }
+    return headers;
+  }
 
-    const response = await fetch(url, {
-      ...options,
-      headers,
-      // Bearer-token auth only; never send cookies to the Laravel API.
-      credentials: "omit",
-    });
-
-    if (!response.ok) {
-      if (response.status === 401 && !endpoint.includes("/auth/")) {
-        // Sanctum token is missing/revoked/expired and Laravel has no
-        // refresh endpoint: drop the dead token and surface the error
-        // so the UI can ask the user to sign in again.
-        this.setAccessToken(undefined);
-        this.setActiveOrgId(undefined);
-        try {
-          this.onUnauthorized?.();
-        } catch {
-          // Handler failures must not mask the original auth error.
-        }
-      }
-
-      let errorData: {
-        error?: ApiErrorPayload;
-        message?: string;
-        errors?: Record<string, string[]>;
-      } = {};
+  private async throwIfError(response: Response, endpoint: string): Promise<void> {
+    if (response.ok) {
+      return;
+    }
+    if (response.status === 401 && !endpoint.includes("/auth/")) {
+      // Sanctum token is missing/revoked/expired and Laravel has no
+      // refresh endpoint: drop the dead token and surface the error
+      // so the UI can ask the user to sign in again.
+      this.setAccessToken(undefined);
+      this.setActiveOrgId(undefined);
       try {
-        errorData = await response.json();
+        this.onUnauthorized?.();
       } catch {
-        // Fallback for non-JSON error
+        // Handler failures must not mask the original auth error.
       }
+    }
 
-      if (errorData.error) {
-        throw new ApiError(response.status, errorData.error);
-      }
+    let errorData: {
+      error?: ApiErrorPayload | string;
+      message?: string;
+      errors?: Record<string, string[]>;
+    } = {};
+    try {
+      errorData = await response.json();
+    } catch {
+      // Fallback for non-JSON error
+    }
 
-      // Laravel shape: { message, errors: { field: [msg, ...] } }
-      const firstField = errorData.errors ? Object.keys(errorData.errors)[0] : undefined;
-      const firstFieldMessage = firstField ? errorData.errors?.[firstField]?.[0] : undefined;
-      throw new ApiError(response.status, {
-        code:
-          response.status === 401
+    if (errorData.error && typeof errorData.error === "object") {
+      throw new ApiError(response.status, errorData.error);
+    }
+
+    // Laravel shapes: { message, errors: { field: [msg, ...] } } and
+    // { error: "provider_not_configured", message } (billing checkout).
+    const firstField = errorData.errors ? Object.keys(errorData.errors)[0] : undefined;
+    const firstFieldMessage = firstField ? errorData.errors?.[firstField]?.[0] : undefined;
+    throw new ApiError(response.status, {
+      code:
+        typeof errorData.error === "string"
+          ? errorData.error
+          : response.status === 401
             ? "UNAUTHENTICATED"
             : response.status === 422
               ? "VALIDATION_ERROR"
               : `HTTP_${response.status}`,
-        message:
-          firstFieldMessage ||
-          errorData.message ||
-          response.statusText ||
-          "Request failed",
-        field: firstField,
-        details: errorData.errors as Record<string, unknown> | undefined,
-      });
-    }
+      message:
+        firstFieldMessage ||
+        errorData.message ||
+        response.statusText ||
+        "Request failed",
+      field: firstField,
+      details: errorData.errors as Record<string, unknown> | undefined,
+    });
+  }
+
+  public async request<T>(
+    endpoint: string,
+    options: RequestInit & { idempotencyKey?: string } = {}
+  ): Promise<T> {
+    const response = await fetch(this.buildUrl(endpoint), {
+      ...options,
+      headers: this.buildHeaders(options),
+      // Bearer-token auth only; never send cookies to the Laravel API.
+      credentials: "omit",
+    });
+
+    await this.throwIfError(response, endpoint);
 
     // For 204 No Content
     if (response.status === 204) {
@@ -170,6 +216,35 @@ class ApiClient {
     }
 
     return response.json() as Promise<T>;
+  }
+
+  /**
+   * POST that returns a file instead of JSON (Laravel POST /export).
+   * The Bearer token stays in the header; no token-in-URL download link.
+   */
+  public async downloadFile(
+    endpoint: string,
+    body?: unknown
+  ): Promise<{ blob: Blob; filename: string | null }> {
+    const options: RequestInit = {
+      method: "POST",
+      body: body ? JSON.stringify(body) : undefined,
+      headers: { Accept: "*/*" },
+    };
+    const response = await fetch(this.buildUrl(endpoint), {
+      ...options,
+      headers: this.buildHeaders(options),
+      credentials: "omit",
+    });
+
+    await this.throwIfError(response, endpoint);
+
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
+    return {
+      blob: await response.blob(),
+      filename: filenameMatch ? filenameMatch[1] : null,
+    };
   }
 
   public get<T>(endpoint: string, headers?: HeadersInit): Promise<T> {

@@ -61,6 +61,7 @@ const App = () => (
           <Route path="/web/share/:shareId" element={<PublicShareViewerPage />} />
           <Route path="/web/invite/:inviteId" element={<InviteAcceptancePage />} />
           <Route path="/web/help" element={<HelpPage />} />
+          <Route path="/web/app" element={<WebOrganizerFallback />} />
 
           {/* Catch-all */}
           <Route path="*" element={<NotFound />} />

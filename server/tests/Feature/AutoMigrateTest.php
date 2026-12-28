@@ -57,7 +57,7 @@ class AutoMigrateTest extends TestCase
         $this->assertFalse(Schema::hasTable('users'));
 
         $this->get('/api/v1/health')->assertOk();
-        $this->get('/')->assertOk();
+        $this->get('/')->assertRedirect('/web');
 
         $this->assertTrue(Schema::hasTable('users'));
         $this->assertTrue(Schema::hasTable('sessions'));
@@ -91,7 +91,7 @@ class AutoMigrateTest extends TestCase
         $this->assertFileDoesNotExist($nestedPath);
 
         $this->get('/api/v1/health')->assertOk();
-        $this->get('/')->assertOk();
+        $this->get('/')->assertRedirect('/web');
 
         $this->assertFileExists($nestedPath);
         $this->assertTrue(Schema::hasTable('users'));

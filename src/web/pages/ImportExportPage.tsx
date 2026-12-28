@@ -23,7 +23,7 @@ import {
   loadWorkspaceData,
 } from "@/extension/lib/extensionStore";
 import {
-  createBackendExport,
+  downloadBackendExport,
   uploadImport,
   fetchImportPreview,
   commitImport,
@@ -49,16 +49,17 @@ export default function ImportExportPage() {
     setIsExporting(true);
     try {
       try {
-        const exportJob = await createBackendExport({ format: "lmn_native_json" });
-        if (exportJob.export_id) {
-          const downloadUrl = `/v1/exports/${exportJob.export_id}/download`;
-          const a = document.createElement("a");
-          a.href = downloadUrl;
-          a.download = `letsmarknow-backup-${new Date().toISOString().slice(0, 10)}.json`;
-          a.click();
-          toast.success("Native JSON backup downloaded successfully from server");
-          return;
-        }
+        // Laravel POST /export returns the file directly (Bearer auth,
+        // no download-job URL).
+        const { blob, filename } = await downloadBackendExport("json");
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename || `letsmarknow-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.success("Native JSON backup downloaded successfully from server");
+        return;
       } catch {
         // Fallback to local extensionStore
       }
@@ -87,21 +88,8 @@ export default function ImportExportPage() {
     }
 
     try {
-      try {
-        const exportJob = await createBackendExport({ format: "csv_flat" });
-        if (exportJob.export_id) {
-          const downloadUrl = `/v1/exports/${exportJob.export_id}/download`;
-          const a = document.createElement("a");
-          a.href = downloadUrl;
-          a.download = `letsmarknow-links-${new Date().toISOString().slice(0, 10)}.csv`;
-          a.click();
-          toast.success("CSV export downloaded successfully from server");
-          return;
-        }
-      } catch {
-        // Fallback to local extensionStore
-      }
-
+      // Laravel export formats are json/html/markdown only, so CSV is
+      // built locally from workspace data.
       const data = await loadWorkspaceData();
       const rows = [["Collection", "Group", "Title", "URL", "Tags", "Added At"]];
 
@@ -190,9 +178,11 @@ export default function ImportExportPage() {
 
       if (sourceLabel === "JSON Backup") {
         await importExtensionData(text);
-        toast.success("Backup restored successfully into LetsMarkNow");
+        toast.success("Backup restored locally into LetsMarkNow (server import unavailable)");
       } else {
-        toast.success(`Successfully imported bookmarks from ${file.name} (${sourceLabel})`);
+        toast.error(
+          `Server import failed for ${file.name} (${sourceLabel}). Nothing was imported — please try again when signed in.`
+        );
       }
       setImportStatus(null);
     } catch (err) {

@@ -18,14 +18,6 @@ class SharesTest extends TestCase
 {
     use RefreshDatabase;
 
-    protected function setUp(): void
-    {
-        parent::setUp();
-        // Project pages live in resources/js/Pages (capital P); Inertia's
-        // default testing finder looks in js/pages.
-        config(['inertia.pages.paths' => [resource_path('js/Pages')]]);
-    }
-
     /** @return array{user: User, org: Organization, space: Space, collection: Collection, group: Group, item: Item, token: string} */
     private function fixture(string $email = 'alice@example.com'): array
     {
@@ -162,13 +154,14 @@ class SharesTest extends TestCase
         ShareLink::where('id', $expired['id'])->update(['expires_at' => now()->subMinute()]);
         $this->getJson('/api/v1/public/shares/will-expire')->assertNotFound();
         $this->getJson('/api/v1/public/shares/will-expire/contents')->assertNotFound();
-        $this->get('/share/will-expire')->assertNotFound();
+        // Legacy link redirects to the SPA, which shows the API 404.
+        $this->get('/share/will-expire')->assertRedirect('/web/share/will-expire');
 
         $revoked = $this->createShare($f, ['slug' => 'will-revoke']);
         $this->withToken($f['token'])->postJson("/api/v1/shares/{$revoked['id']}/revoke")
             ->assertOk()->assertJsonPath('data.revoked', true);
         $this->getJson('/api/v1/public/shares/will-revoke')->assertNotFound();
-        $this->get('/share/will-revoke')->assertNotFound();
+        $this->get('/share/will-revoke')->assertRedirect('/web/share/will-revoke');
 
         // Destroy also revokes (row kept for counters).
         $destroyed = $this->createShare($f, ['slug' => 'will-destroy']);
@@ -286,36 +279,31 @@ class SharesTest extends TestCase
     {
         $f = $this->fixture();
         $this->createShare($f, ['slug' => 'web-list', 'password' => 'web-secret', 'title' => 'Web List']);
+        $this->createWebAppFixture();
 
-        $this->get('/share/web-list')
+        // Legacy link redirects to the SPA share screen.
+        $this->get('/share/web-list')->assertRedirect('/web/share/web-list');
+        $this->get('/web/share/web-list')->assertOk()->assertSee(self::WEBAPP_FIXTURE_MARKER);
+
+        // No POST web unlock; the SPA unlocks via the API.
+        $this->post('/share/web-list/unlock', ['password' => 'wrong'])->assertNotFound();
+        $this->getJson('/api/v1/public/shares/web-list')
             ->assertOk()
-            ->assertInertia(fn ($page) => $page
-                ->component('Share/View')
-                ->where('share.slug', 'web-list')
-                ->where('needs_password', true)
-                ->where('contents', null));
-
-        $this->post('/share/web-list/unlock', ['password' => 'wrong'])
-            ->assertRedirect()->assertSessionHas('share_error');
-        $this->get('/share/web-list')
+            ->assertJsonPath('data.has_password', true);
+        $this->getJson('/api/v1/public/shares/web-list/contents')
+            ->assertForbidden()
+            ->assertJsonPath('needs_password', true);
+        $this->postJson('/api/v1/public/shares/web-list/unlock', ['password' => 'wrong'])
+            ->assertForbidden();
+        $this->postJson('/api/v1/public/shares/web-list/unlock', ['password' => 'web-secret'])
             ->assertOk()
-            ->assertInertia(fn ($page) => $page->where('needs_password', true));
+            ->assertJsonPath('data.contents.items.0.title', 'Article');
 
-        $this->post('/share/web-list/unlock', ['password' => 'web-secret'])
-            ->assertRedirect('/share/web-list');
-        $this->get('/share/web-list')
-            ->assertOk()
-            ->assertInertia(fn ($page) => $page
-                ->component('Share/View')
-                ->where('needs_password', false)
-                ->where('contents.items.0.title', 'Article'));
-
-        // Public (no password) page shows contents immediately.
+        // Public (no password) share contents are visible immediately.
         $this->createShare($f, ['slug' => 'web-open', 'target_type' => 'group', 'target_id' => $f['group']->id]);
-        $this->get('/share/web-open')
+        $this->get('/share/web-open')->assertRedirect('/web/share/web-open');
+        $this->getJson('/api/v1/public/shares/web-open/contents')
             ->assertOk()
-            ->assertInertia(fn ($page) => $page
-                ->where('needs_password', false)
-                ->where('contents.groups.0.items.0.title', 'Article'));
+            ->assertJsonPath('data.contents.groups.0.items.0.title', 'Article');
     }
 }

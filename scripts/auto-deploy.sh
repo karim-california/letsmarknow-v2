@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # 1-command self-update deploy script (bypasses cPanel login after initial bootstrap).
-# Builds a FLAT zip (app contents at zip root); the endpoint extracts it over
-# the letsmarknow/ folder on cPanel (document root letsmarknow/public).
+# Builds a FLAT zip (app contents at zip root) via deploy-cpanel.sh
+# --flat --skip-env, which also builds the old web UI (root
+# VITE_API_URL=/api/v1 npm run build:web, dist/web copied into
+# server/public/webapp/), so the flat zip includes public/webapp/**.
+# The endpoint extracts it over the letsmarknow/ folder on cPanel
+# (document root letsmarknow/public), preserving .env, storage/ and any
+# SQLite database. Webapp files extract over public/webapp/; stale hashed
+# assets from older builds may remain because the endpoint cannot delete
+# files - acceptable, the new index.html references the new hashes.
 # Reads LMN_DEPLOY_TOKEN from .env.local (gitignored, auto-written by
 # deploy-cpanel on first build), then .env, or the LMN_DEPLOY_TOKEN
 # environment variable. Root .env is tracked in this repo: never put
@@ -86,7 +93,7 @@ if [ "$VERIFY_ONLY" -eq 1 ]; then
 fi
 
 if [ "$SKIP_BUILD" -ne 1 ]; then
-  echo "[1/2] Building flat letsmarknow-deploy.zip..."
+  echo "[1/2] Building flat letsmarknow-deploy.zip (includes old web UI in public/webapp)..."
   (cd "$ROOT" && "$SCRIPT_DIR/../deploy-cpanel.sh" --flat --skip-env --output letsmarknow-deploy.zip)
 fi
 

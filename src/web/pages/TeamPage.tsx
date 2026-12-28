@@ -38,7 +38,7 @@ export default function TeamPage() {
   const [isAuthDialogOpen, setIsAuthDialogOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"Admin" | "Member" | "Viewer">("Member");
-  const [inviteLinkCopied, setInviteLinkCopied] = useState(false);
+  const [inviteLinkCopied] = useState(false);
 
   useEffect(() => {
     if (!session) {
@@ -91,14 +91,28 @@ export default function TeamPage() {
 
     try {
       const apiRole = inviteRole === "Member" ? "editor" : (inviteRole.toLowerCase() as "admin" | "viewer");
-      await inviteOrgMembers([{ email: inviteEmail.trim(), role: apiRole }]);
-      toast.success(`Invitation sent to ${inviteEmail}`);
-    } catch {
-      toast.success(`Invitation recorded for ${inviteEmail}`);
+      const { results } = await inviteOrgMembers([{ email: inviteEmail.trim(), role: apiRole }]);
+      const result = results[0];
+      if (!result || result.error || result.status >= 400) {
+        toast.error(result?.error || `Failed to invite ${inviteEmail}`);
+        return;
+      }
+      // Laravel returns the plain invite token exactly once and does not
+      // email it; surface the accept link so it can actually be shared.
+      if (result.invite_token) {
+        const inviteUrl = `${window.location.origin}/web/invite/${result.invite_token}`;
+        await navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+        toast.success(`Invitation created for ${inviteEmail} — invite link copied to clipboard`);
+      } else {
+        toast.success(`Invitation created for ${inviteEmail}`);
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : `Failed to invite ${inviteEmail}`);
+      return;
     }
 
     const newMember: TeamMember = {
-      id: `member-${Date.now()}`,
+      id: `pending-${inviteEmail.trim().toLowerCase()}`,
       name: inviteEmail.split("@")[0],
       email: inviteEmail.trim(),
       role: inviteRole,
@@ -118,8 +132,9 @@ export default function TeamPage() {
     if (window.confirm(`Are you sure you want to remove ${name} from this workspace?`)) {
       try {
         await removeOrgMember(id);
-      } catch {
-        // Fallback
+      } catch (err: unknown) {
+        toast.error(err instanceof Error ? err.message : `Failed to remove ${name}`);
+        return;
       }
       setMembers((prev) => prev.filter((m) => m.id !== id));
       toast.success(`${name} was removed from the team`);
@@ -131,11 +146,10 @@ export default function TeamPage() {
       setIsAuthDialogOpen(true);
       return;
     }
-    const inviteUrl = `${window.location.origin}/web/invite/team-invite-demo`;
-    navigator.clipboard?.writeText(inviteUrl).catch(() => {});
-    setInviteLinkCopied(true);
-    toast.success("Team invitation link copied to clipboard");
-    setTimeout(() => setInviteLinkCopied(false), 2000);
+    // Laravel invites are per-email tokens (no generic team link); the
+    // accept link is generated and copied when an invite is created.
+    setIsInviteModalOpen(true);
+    toast.info("Invite a teammate by email — their personal invite link is copied when created.");
   };
 
   return (

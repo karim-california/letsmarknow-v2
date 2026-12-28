@@ -675,6 +675,115 @@ export interface ExportDetailResponse {
   created_at: string;
 }
 
+/**
+ * Laravel import/export is synchronous, not job-based:
+ *   POST /import/preview { content, format } -> { data: { format, counts, structure } }
+ *   POST /import/commit  { content, format, space_id?, dedupe? }
+ *                        -> { data: { format, space_id, created, skipped, counts } }
+ *   POST /export         { format: json|html|markdown } -> file download
+ * The upload -> preview -> commit call sequence the page already uses is
+ * preserved by holding the file content in memory between preview and
+ * commit (import_id is a client-side handle for that pending content,
+ * not a server job). Nothing is created server-side until commit.
+ */
+interface LaravelImportPreview {
+  format: string;
+  counts: {
+    spaces: number;
+    collections: number;
+    groups: number;
+    items: number;
+    tags: number;
+    invalid_items?: number;
+  };
+  structure: {
+    spaces: Array<{
+      name: string | null;
+      collections: Array<{
+        name: string;
+        groups: Array<{ name: string; items: number }>;
+        ungrouped_items: number;
+        items: number;
+      }>;
+      loose_items: number;
+    }>;
+  };
+}
+
+interface PendingImport {
+  content: string;
+  format?: string;
+  source: string;
+  preview: ImportPreviewResponse;
+}
+
+const pendingImports = new Map<string, PendingImport>();
+let pendingImportCounter = 0;
+
+/** Old UI source names -> Laravel import format values. */
+function toLaravelImportFormat(source?: string, filename?: string): string | undefined {
+  switch ((source || "").toLowerCase()) {
+    case "lmn_native_json":
+    case "json":
+    case "json_backup":
+      return "json";
+    case "bookmarks_html":
+    case "html":
+    case "netscape":
+      return "html";
+    case "toby_json":
+    case "toby":
+      return "toby";
+    case "csv_flat":
+    case "csv":
+      return "csv";
+    default:
+      break;
+  }
+  const ext = filename?.split(".").pop()?.toLowerCase();
+  if (ext === "json") return "json";
+  if (ext === "html" || ext === "htm") return "html";
+  if (ext === "csv") return "csv";
+  return undefined; // Laravel auto-detects from content
+}
+
+function mapImportPreview(
+  importId: string,
+  source: string,
+  data: LaravelImportPreview
+): ImportPreviewResponse {
+  return {
+    import_id: importId,
+    source,
+    parsed_at: new Date().toISOString(),
+    totals: {
+      spaces: data.counts.spaces,
+      collections: data.counts.collections,
+      groups: data.counts.groups,
+      items: data.counts.items,
+      tags: data.counts.tags,
+    },
+    duplicates: {
+      // Laravel preview does not compute duplicate counts; commit reports
+      // skipped duplicates. Zero here means "not computed", not "none".
+      by_url_in_org: 0,
+      by_url_in_destination: 0,
+      by_canonical_url: 0,
+    },
+    warnings: data.counts.invalid_items
+      ? [{ code: "invalid_items", count: data.counts.invalid_items }]
+      : [],
+    tree: data.structure.spaces.flatMap((space) =>
+      space.collections.map((collection) => ({
+        kind: "collection",
+        name: collection.name,
+        items: collection.items,
+        groups: collection.groups.length,
+      }))
+    ),
+  };
+}
+
 export async function uploadImport(
   content: string,
   params: {
@@ -694,24 +803,45 @@ export async function uploadImport(
     };
   } = {}
 ): Promise<ImportJobResponse> {
-  const res = await api.post<Envelope<ImportJobResponse>>("/imports/upload", {
-    file_content: content,
-    source: params.source,
-    filename: params.filename,
-    destination: params.destination,
-    options: params.options,
+  const format = toLaravelImportFormat(params.source, params.filename);
+  const res = await api.post<Envelope<LaravelImportPreview>>("/import/preview", {
+    content,
+    ...(format ? { format } : {}),
   });
-  return res.data;
+  pendingImportCounter += 1;
+  const importId = `pending-${Date.now()}-${pendingImportCounter}`;
+  const source = params.source || res.data.format;
+  pendingImports.set(importId, {
+    content,
+    format,
+    source,
+    preview: mapImportPreview(importId, source, res.data),
+  });
+  return {
+    import_id: importId,
+    source,
+    // Preview parsed successfully; nothing committed yet.
+    status: "awaiting_upload",
+    size_bytes: content.length,
+    created_at: new Date().toISOString(),
+  };
 }
 
 export async function fetchImportPreview(importId: string): Promise<ImportPreviewResponse> {
-  const res = await api.get<Envelope<ImportPreviewResponse>>(`/imports/${importId}/preview`);
-  return res.data;
+  const pending = pendingImports.get(importId);
+  if (!pending) {
+    throw new Error("Import preview is no longer available. Please choose the file again.");
+  }
+  return pending.preview;
 }
 
 export async function fetchImportStatus(importId: string): Promise<ImportStatusResponse> {
-  const res = await api.get<Envelope<ImportStatusResponse>>(`/imports/${importId}/status`);
-  return res.data;
+  // No server-side import job exists on Laravel; a pending import is
+  // simply previewed-but-not-committed.
+  if (!pendingImports.has(importId)) {
+    throw new Error("Import not found. Please choose the file again.");
+  }
+  return { import_id: importId, status: "awaiting_upload" };
 }
 
 export async function commitImport(
@@ -731,44 +861,65 @@ export async function commitImport(
     };
   } = {}
 ): Promise<ImportStatusResponse> {
-  const res = await api.post<Envelope<ImportStatusResponse>>(`/imports/${importId}/commit`, params);
-  return res.data;
+  const pending = pendingImports.get(importId);
+  if (!pending) {
+    throw new Error("Import content is no longer available. Please choose the file again.");
+  }
+  const dedupe =
+    params.options?.dedupe_urls ??
+    (params.options?.on_duplicate ? params.options.on_duplicate !== "keep_both" : true);
+  const res = await api.post<
+    Envelope<{
+      format: string;
+      space_id: string;
+      created: { spaces: number; collections: number; groups: number; items: number; tags: number };
+      skipped: { items: number; invalid_items: number };
+    }>
+  >("/import/commit", {
+    content: pending.content,
+    ...(pending.format ? { format: pending.format } : {}),
+    ...(params.destination?.space_id ? { space_id: params.destination.space_id } : {}),
+    dedupe,
+  });
+  pendingImports.delete(importId);
+  return {
+    import_id: importId,
+    status: "succeeded",
+    summary: {
+      spaces_created: res.data.created.spaces,
+      collections_created: res.data.created.collections,
+      groups_created: res.data.created.groups,
+      items_created: res.data.created.items,
+      items_skipped_duplicate: res.data.skipped.items,
+      items_failed: res.data.skipped.invalid_items,
+      tags_created: res.data.created.tags,
+    },
+    committed_at: new Date().toISOString(),
+  };
 }
 
 export async function cancelImport(importId: string): Promise<void> {
-  await api.post(`/imports/${importId}/cancel`);
+  pendingImports.delete(importId);
 }
 
-export async function fetchImportsList(limit = 20): Promise<ImportJobResponse[]> {
-  const res = await api.get<Envelope<ImportJobResponse[]>>(`/imports?limit=${limit}`);
-  return res.data;
+export async function fetchImportsList(_limit = 20): Promise<ImportJobResponse[]> {
+  // Laravel keeps no import history; only uncommitted previews exist.
+  return [...pendingImports.entries()].map(([importId, pending]) => ({
+    import_id: importId,
+    source: pending.source,
+    status: "awaiting_upload" as const,
+    size_bytes: pending.content.length,
+  }));
 }
 
-export async function createBackendExport(params: {
-  format: "lmn_native_json" | "bookmarks_html" | "csv_flat" | "pocket_csv";
-  scope?: {
-    kind?: "organization" | "space" | "collection";
-    space_id?: string;
-    collection_id?: string;
-    include_deleted?: boolean;
-  };
-  options?: {
-    include_favicons?: boolean;
-    redact_share_passwords?: boolean;
-  };
-}): Promise<ExportJobResponse> {
-  const res = await api.post<Envelope<ExportJobResponse>>("/exports", params);
-  return res.data;
-}
-
-export async function fetchExportStatus(exportId: string): Promise<ExportStatusResponse> {
-  const res = await api.get<Envelope<ExportStatusResponse>>(`/exports/${exportId}`);
-  return res.data;
-}
-
-export async function fetchExportsList(limit = 20): Promise<ExportDetailResponse[]> {
-  const res = await api.get<Envelope<ExportDetailResponse[]>>(`/exports?limit=${limit}`);
-  return res.data;
+/**
+ * Download a server export file. Laravel export formats are
+ * json | html | markdown (no CSV — CSV export stays a local build).
+ */
+export async function downloadBackendExport(
+  format: "json" | "html" | "markdown"
+): Promise<{ blob: Blob; filename: string | null }> {
+  return api.downloadFile("/export", { format });
 }
 
 // ===================== SHARES (STEP 11) =====================
@@ -1333,10 +1484,14 @@ export async function fetchBackendAccountPreferences(): Promise<{
   preferences: BackendAccountPreferences;
   updated_at: string;
 }> {
+  // Laravel: GET /account -> { data: { ..., preferences, organizations } }
   const res = await api.get<
-    Envelope<{ preferences: BackendAccountPreferences; updated_at: string }>
-  >("/account/preferences");
-  return res.data;
+    Envelope<{ preferences?: BackendAccountPreferences; updated_at?: string }>
+  >("/account");
+  return {
+    preferences: res.data.preferences || {},
+    updated_at: res.data.updated_at || "",
+  };
 }
 
 export async function updateBackendAccountPreferences(
@@ -1347,17 +1502,25 @@ export async function updateBackendAccountPreferences(
   if (ifMatch) {
     headers["If-Match"] = ifMatch;
   }
+  // Laravel: PATCH /account { preferences } merges into user.preferences.
   const res = await api.patch<
-    Envelope<{ preferences: BackendAccountPreferences; updated_at: string }>
-  >("/account/preferences", preferences, { headers });
-  return res.data;
+    Envelope<{ preferences?: BackendAccountPreferences; updated_at?: string }>
+  >("/account", { preferences }, headers);
+  return {
+    preferences: res.data.preferences || preferences,
+    updated_at: res.data.updated_at || "",
+  };
 }
 
 export async function changeBackendPassword(params: {
   current_password: string;
   new_password: string;
 }): Promise<void> {
-  await api.post("/auth/password/change", params);
+  await api.post("/account/password", {
+    current_password: params.current_password,
+    password: params.new_password,
+    password_confirmation: params.new_password,
+  });
 }
 
 export async function fetchBackendSessions(): Promise<BackendSession[]> {
@@ -1436,7 +1599,8 @@ export async function listBackendJobs(filters?: {
   if (filters?.status) params.status = filters.status;
   if (filters?.limit) params.limit = String(filters.limit);
 
-  const res = await api.get<Envelope<BackendJob[]>>("/jobs", { params });
+  const qs = new URLSearchParams(params).toString();
+  const res = await api.get<Envelope<BackendJob[]>>(`/jobs${qs ? `?${qs}` : ""}`);
   return res.data;
 }
 
@@ -1675,8 +1839,59 @@ export async function cancelOrgSubscription(
   return res.data;
 }
 
+interface LaravelLicenseRedeemResponse {
+  redeemed: boolean;
+  license: {
+    plan_key: string;
+    seats: number;
+    expires_at: string | null;
+  };
+  entitlements?: {
+    organization_id?: string;
+    plan_key?: string;
+    license?: { redeemed_at?: string | null } | null;
+  };
+}
+
+function maskLicenseCode(code: string): string {
+  const parts = code.trim().toUpperCase().split("-").filter(Boolean);
+  if (parts.length <= 2) return parts.length ? `${parts[0]}-****` : "****";
+  return [parts[0], ...parts.slice(1, -1).map(() => "****"), parts[parts.length - 1]].join("-");
+}
+
+async function redeemLicenseCode(code: string): Promise<{
+  lifetime_license: {
+    code_masked: string;
+    tier: string;
+    stacked_seats: number;
+    redeemed_at: string;
+    redeemed_by_account_id: string;
+  };
+  plan: string;
+  status: string;
+}> {
+  // Laravel: POST /billing/license/redeem { code } against the active
+  // organization (X-Organization-Id header / first org). The orgId
+  // argument of the old per-org route is therefore not sent.
+  const res = await api.post<Envelope<LaravelLicenseRedeemResponse>>(
+    "/billing/license/redeem",
+    { code }
+  );
+  return {
+    lifetime_license: {
+      code_masked: maskLicenseCode(code),
+      tier: res.data.license.plan_key,
+      stacked_seats: res.data.license.seats,
+      redeemed_at: res.data.entitlements?.license?.redeemed_at || "",
+      redeemed_by_account_id: "",
+    },
+    plan: res.data.entitlements?.plan_key || res.data.license.plan_key,
+    status: "active",
+  };
+}
+
 export async function redeemLifetimeLicense(
-  orgId: string,
+  _orgId: string,
   code: string
 ): Promise<{
   lifetime_license: {
@@ -1689,24 +1904,11 @@ export async function redeemLifetimeLicense(
   plan: string;
   status: string;
 }> {
-  const res = await api.post<
-    Envelope<{
-      lifetime_license: {
-        code_masked: string;
-        tier: string;
-        stacked_seats: number;
-        redeemed_at: string;
-        redeemed_by_account_id: string;
-      };
-      plan: string;
-      status: string;
-    }>
-  >(`/organizations/${orgId}/billing/lifetime/redeem`, { code });
-  return res.data;
+  return redeemLicenseCode(code);
 }
 
 export async function stackLifetimeLicense(
-  orgId: string,
+  _orgId: string,
   code: string
 ): Promise<{
   lifetime_license: {
@@ -1719,20 +1921,10 @@ export async function stackLifetimeLicense(
   plan: string;
   status: string;
 }> {
-  const res = await api.post<
-    Envelope<{
-      lifetime_license: {
-        code_masked: string;
-        tier: string;
-        stacked_seats: number;
-        redeemed_at: string;
-        redeemed_by_account_id: string;
-      };
-      plan: string;
-      status: string;
-    }>
-  >(`/organizations/${orgId}/billing/lifetime/stack`, { code });
-  return res.data;
+  // Laravel has no seat-stacking endpoint: redeeming another code replaces
+  // the license subscription with that code's plan/seats. Same call, so
+  // the UI result is real, but seats do not accumulate server-side.
+  return redeemLicenseCode(code);
 }
 
 export async function fetchInvoicePdfMetadata(
@@ -1818,77 +2010,134 @@ export interface NextQueueRealtimeEvent {
   };
 }
 
+/**
+ * Laravel next queue: /next-items CRUD + GET /next-items/poll.
+ * There is no SSE endpoint, and EventSource cannot send the Sanctum
+ * Bearer header (a token in the URL would leak into logs), so realtime
+ * updates poll instead — with the relative /api/v1 web base this stays
+ * same-origin exactly like the fetch calls.
+ */
+interface LaravelNextItem {
+  id: string | number;
+  organization_id?: string | number;
+  user_id?: string | number;
+  item_id?: string | number | null;
+  title: string;
+  url?: string | null;
+  note?: string | null;
+  position: number;
+  completed_at?: string | null;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function mapNextItem(item: LaravelNextItem): BackendNextItem {
+  return {
+    id: String(item.id),
+    accountId: item.user_id !== undefined ? String(item.user_id) : "",
+    nextCollectionId: "",
+    itemId: item.item_id !== undefined && item.item_id !== null ? String(item.item_id) : null,
+    sourceCollectionId: null,
+    titleSnapshot: item.title,
+    urlSnapshot: item.url || "",
+    faviconUrlSnapshot: null,
+    position: item.position,
+    isDone: Boolean(item.completed_at),
+    isTombstone: Boolean(item.deleted_at),
+    createdAt: item.created_at || "",
+    updatedAt: item.updated_at || "",
+  };
+}
+
 export async function fetchNextQueue(options?: { includeDone?: boolean }): Promise<NextQueueResponse> {
-  const query = options?.includeDone === false ? "?include_done=false" : "";
-  const res = await api.get<Envelope<NextQueueResponse>>(`/next${query}`);
-  return res.data;
+  const query = options?.includeDone === false ? "?completed=false" : "";
+  const res = await api.get<Envelope<LaravelNextItem[]>>(`/next-items${query}`);
+  const items = (res.data || []).map(mapNextItem);
+  return {
+    items,
+    total_count: items.length,
+    open_count: items.filter((item) => !item.isDone).length,
+  };
 }
 
 export async function addToNextQueue(payload: AddToNextPayload): Promise<{ data: BackendNextItem; message: string }> {
-  const res = await api.post<{ data: BackendNextItem; message: string }>("/next", payload);
-  return res;
+  const res = await api.post<Envelope<LaravelNextItem>>("/next-items", {
+    ...(payload.item_id ? { item_id: payload.item_id } : {}),
+    title: payload.title || payload.url,
+    url: payload.url,
+    ...(payload.position !== undefined ? { position: payload.position } : {}),
+  });
+  return { data: mapNextItem(res.data), message: "Added to Next" };
 }
 
 export async function updateNextQueueItem(id: string, patch: UpdateNextItemPayload): Promise<BackendNextItem> {
-  const res = await api.patch<Envelope<BackendNextItem>>(`/next/${id}`, patch);
-  return res.data;
+  const res = await api.patch<Envelope<LaravelNextItem>>(`/next-items/${id}`, {
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.position !== undefined ? { position: patch.position } : {}),
+    ...(patch.is_done !== undefined
+      ? { completed_at: patch.is_done ? new Date().toISOString() : null }
+      : {}),
+  });
+  return mapNextItem(res.data);
 }
 
 export async function removeNextQueueItem(id: string): Promise<{ ok: boolean; removed_id: string }> {
-  const res = await api.delete<Envelope<{ ok: boolean; removed_id: string }>>(`/next/${id}`);
-  return res.data;
+  await api.delete(`/next-items/${id}`);
+  return { ok: true, removed_id: id };
 }
 
 export async function clearCompletedNextQueue(): Promise<{ deleted_count: number }> {
-  const res = await api.post<Envelope<{ deleted_count: number }>>("/next/clear-completed", {});
-  return res.data;
+  const res = await api.post<Envelope<{ deleted_count: number }>>(
+    "/next-items/clear-completed",
+    {}
+  );
+  return { deleted_count: res.data.deleted_count };
 }
+
+export const NEXT_QUEUE_POLL_INTERVAL_MS = 15000;
 
 export function subscribeNextQueueSSE(
   onEvent: (event: NextQueueRealtimeEvent) => void,
   onError?: (err: any) => void
 ): () => void {
-  const baseUrl = api.getBaseUrl();
-  // EventSource cannot send an Authorization header, and the access
-  // token must never travel in a URL query string (logs/history), so
-  // this stream is unauthenticated until the server offers a ticket
-  // exchange; callers already fall back to polling on error.
-  const url = `${baseUrl}/next/events`;
-
-  let eventSource: EventSource | null = null;
   let isClosed = false;
+  let cursor = new Date().toISOString();
 
-  try {
-    eventSource = new EventSource(url);
-
-    eventSource.addEventListener("next", (e: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(e.data);
-        onEvent(parsed);
-      } catch (err) {
-        console.error("Failed to parse next queue event:", err);
+  const poll = async () => {
+    if (isClosed) return;
+    try {
+      const res = await api.get<
+        Envelope<{ changed: LaravelNextItem[]; server_time: string }>
+      >(`/next-items/poll?updated_since=${encodeURIComponent(cursor)}`);
+      if (isClosed) return;
+      if (res.data.server_time) {
+        cursor = res.data.server_time;
       }
-    });
-
-    eventSource.onerror = (err) => {
-      // Prevent infinite background reconnect loop that spins the browser tab
-      if (eventSource && eventSource.readyState === EventSource.CLOSED) {
-        eventSource.close();
+      for (const changed of res.data.changed || []) {
+        const item = mapNextItem(changed);
+        onEvent({
+          type: changed.deleted_at ? "next.item.removed" : "next.item.added",
+          channel: "next-items",
+          data: {
+            item,
+            itemId: item.id,
+            accountId: item.accountId,
+            timestamp: changed.updated_at || cursor,
+          },
+        });
       }
+    } catch (err) {
       if (!isClosed) {
         onError?.(err);
       }
-    };
-  } catch (err) {
-    onError?.(err);
-  }
+    }
+  };
+
+  const timer = setInterval(poll, NEXT_QUEUE_POLL_INTERVAL_MS);
 
   return () => {
     isClosed = true;
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
-    }
+    clearInterval(timer);
   };
 }
-
