@@ -40,3 +40,8 @@ backend/node.exe
 
 data/
 *.db
+
+# Self-update deploy auth hash (bootstrap only, never commit)
+server/storage/app/deploy-auth.json
+letsmarknow-deploy.zip
+letsmarknow-cpanel-*.zip

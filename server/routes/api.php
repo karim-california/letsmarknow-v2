@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\CollectionController;
 use App\Http\Controllers\Api\GroupController;
 use App\Http\Controllers\Api\ItemController;
 use App\Http\Controllers\Api\OrganizationController;
+use App\Http\Controllers\Api\SelfUpdateController;
 use App\Http\Controllers\Api\SpaceController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +27,10 @@ Route::prefix('v1')->group(function () {
             'services' => ['database' => $db, 'cache' => config('cache.default')],
         ]);
     });
+
+    // Self-update deploy endpoint (deploy-token auth, not Sanctum).
+    Route::get('/system/self-update', [SelfUpdateController::class, 'status']);
+    Route::post('/system/self-update', [SelfUpdateController::class, 'update']);
 
     Route::post('/auth/signup', [AuthController::class, 'signup']);
     Route::post('/auth/signin', [AuthController::class, 'signin']);

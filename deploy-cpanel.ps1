@@ -4,23 +4,41 @@
 #   .\deploy-cpanel.ps1                      # composer install --no-dev + npm build + zip
 #   .\deploy-cpanel.ps1 -SkipBuild           # zip only (vendor\ and public\build must exist)
 #   .\deploy-cpanel.ps1 -AllowExampleEnv     # if server\.env is missing, ship .env.example as .env
+#   .\deploy-cpanel.ps1 -Flat                # server contents at zip root (app/, public/,
+#                                            # vendor/, artisan, version.json, ...), no server/ prefix
+#   .\deploy-cpanel.ps1 -SkipEnv             # no .env in the zip at all (auto-deploy;
+#                                            # the .env already on the server stays untouched)
+#   .\deploy-cpanel.ps1 -IncludeBootstrapAuth
+#                                            # also ship storage/app/deploy-auth.json
+#                                            # (hash only; fails if that file is missing)
+#   .\deploy-cpanel.ps1 -Output <name-or-path>
+#                                            # zip filename (repo root) or path override
 #
-# Output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root, containing server/
-# (with vendor/, public/build/ and .env). Extract it in the folder that holds
-# server/ on cPanel; the subdomain document root is server/public.
+# Default output: letsmarknow-cpanel-<DD-MMM-YY>.zip in the repo root,
+# containing server/ (with vendor/, public/build/ and .env). Extract it in
+# the folder that holds server/ on cPanel; the subdomain document root is
+# server/public. With -Flat, extract into the server/ folder itself (or let
+# the self-update endpoint do it); the document root is then public/.
+# The auto-deploy combination is: -Flat -SkipEnv
 #
 # Excluded: node_modules, database\*.sqlite*, storage logs/cache/sessions
 # (plus compiled views, testing and inertia-devtools artifacts), tests, .git,
 # bootstrap\cache\*.php, .phpunit.result.cache, .env.* backups (except
-# .env.example), and the public\storage link (recreate with
+# .env.example), storage\app\deploy-auth.json (unless
+# -IncludeBootstrapAuth), and the public\storage link (recreate with
 # "php artisan storage:link" on the server if ever needed).
+# This file must stay pure ASCII (PowerShell 5.1 reads it as ANSI).
 #
 # Uses .NET System.IO.Compression.ZipArchive (not Compress-Archive, which is
 # slow and unreliable on the thousands of files in vendor\).
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
-    [switch]$AllowExampleEnv
+    [switch]$AllowExampleEnv,
+    [switch]$Flat,
+    [switch]$IncludeBootstrapAuth,
+    [switch]$SkipEnv,
+    [string]$Output
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,12 +48,34 @@ function Fail([string]$Message) {
     exit 1
 }
 
+if ($SkipEnv -and $AllowExampleEnv) {
+    Fail "-SkipEnv and -AllowExampleEnv cannot be combined."
+}
+
 $RepoRoot = $PSScriptRoot
 if ([string]::IsNullOrEmpty($RepoRoot)) { $RepoRoot = (Get-Location).Path }
 $ServerDir = Join-Path $RepoRoot 'server'
 $DateTag = (Get-Date).ToString('dd-MMM-yy', [System.Globalization.CultureInfo]::InvariantCulture)
 $ZipName = "letsmarknow-cpanel-$DateTag.zip"
 $ZipPath = Join-Path $RepoRoot $ZipName
+if (-not [string]::IsNullOrEmpty($Output)) {
+    if ([System.IO.Path]::IsPathRooted($Output)) {
+        $ZipPath = $Output                       # absolute path, as given
+    } elseif ($Output.Contains('\') -or $Output.Contains('/')) {
+        $ZipPath = Join-Path (Get-Location).Path $Output   # relative path, from the caller
+    } else {
+        $ZipPath = Join-Path $RepoRoot $Output   # bare filename, in the repo root
+    }
+    $ZipName = Split-Path -Leaf $ZipPath
+    if ([string]::IsNullOrEmpty($ZipName)) {
+        Fail "-Output needs a filename or path, not a folder: $Output"
+    }
+}
+
+# Zip entry prefix: default keeps the server/ folder, -Flat puts the server
+# contents (app/, public/, vendor/, artisan, version.json, ...) at zip root.
+if ($Flat) { $EntryPrefix = '' } else { $EntryPrefix = 'server/' }
+$DeployAuthPath = Join-Path $ServerDir 'storage\app\deploy-auth.json'
 
 if (-not (Test-Path -LiteralPath $ServerDir -PathType Container)) {
     Fail "server folder not found at $ServerDir"
@@ -47,12 +87,21 @@ if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'package.json'))) {
     Fail "server\package.json not found - is this the letsmarknow-v2 repo root?"
 }
 
+# --- Bootstrap auth (only when explicitly asked) ---------------------------
+# storage\app\deploy-auth.json holds a hash only, never a plain token. It is
+# excluded from every zip unless -IncludeBootstrapAuth is passed.
+if ($IncludeBootstrapAuth -and -not (Test-Path -LiteralPath $DeployAuthPath)) {
+    Fail "-IncludeBootstrapAuth was passed but server\storage\app\deploy-auth.json is missing. Create it first (hash only), or drop the switch."
+}
+
 # --- Decide which .env goes into the zip -----------------------------------
 $EnvPath = Join-Path $ServerDir '.env'
 $EnvExamplePath = Join-Path $ServerDir '.env.example'
 $EnvSource = $null
 $EnvIsExample = $false
-if (Test-Path -LiteralPath $EnvPath) {
+if ($SkipEnv) {
+    Write-Host "==> -SkipEnv: no .env will be put in the zip (auto-deploy; the .env already on the server stays untouched)"
+} elseif (Test-Path -LiteralPath $EnvPath) {
     $EnvSource = $EnvPath
 } elseif ($AllowExampleEnv) {
     if (-not (Test-Path -LiteralPath $EnvExamplePath)) {
@@ -60,7 +109,7 @@ if (Test-Path -LiteralPath $EnvPath) {
     }
     $EnvSource = $EnvExamplePath
     $EnvIsExample = $true
-    Write-Host "WARNING: server\.env is missing; shipping server\.env.example as server\.env (-AllowExampleEnv)." -ForegroundColor Yellow
+    Write-Host "WARNING: server\.env is missing; shipping server\.env.example as ${EntryPrefix}.env (-AllowExampleEnv)." -ForegroundColor Yellow
     Write-Host "         That file is NOT production-ready: set APP_KEY, APP_URL and the MySQL"
     Write-Host "         DB_* values in .env on cPanel before running migrations."
 } else {
@@ -69,7 +118,7 @@ if (Test-Path -LiteralPath $EnvPath) {
 
 # Sanity-warn (never fail) if a real .env does not look production-ready.
 # Only non-secret keys are inspected, and their values are never printed.
-if (-not $EnvIsExample) {
+if (-not $SkipEnv -and -not $EnvIsExample) {
     $envValues = @{}
     foreach ($line in (Get-Content -LiteralPath $EnvPath)) {
         if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
@@ -134,6 +183,7 @@ $ArtifactDirPrefixes = @(
 function Test-Excluded([string]$RelPath) {
     $name = $RelPath.Split('/')[-1]
     if ($RelPath -eq '.env') { return $true }  # added explicitly from the chosen source
+    if ($RelPath -eq 'storage/app/deploy-auth.json') { return $true }  # added explicitly only with -IncludeBootstrapAuth
     if ($RelPath -eq 'public/storage' -or $RelPath.StartsWith('public/storage/')) { return $true }
     if ($RelPath.StartsWith('.env.') -and $RelPath -ne '.env.example') { return $true }
     if ($RelPath -eq '.phpunit.result.cache') { return $true }
@@ -162,18 +212,25 @@ while ($pendingDirs.Count -gt 0) {
             if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
             $rel = $item.FullName.Substring($ServerDir.Length).TrimStart('\', '/').Replace('\', '/')
             if (Test-Excluded $rel) { continue }
-            $filesToZip.Add([PSCustomObject]@{ FullPath = $item.FullName; EntryName = "server/$rel" })
+            $filesToZip.Add([PSCustomObject]@{ FullPath = $item.FullName; EntryName = "$EntryPrefix$rel" })
         }
     }
 }
 # The chosen .env (real one, or .env.example shipped as .env).
-$filesToZip.Add([PSCustomObject]@{ FullPath = $EnvSource; EntryName = 'server/.env' })
+# -SkipEnv ships no .env at all.
+if (-not $SkipEnv) {
+    $filesToZip.Add([PSCustomObject]@{ FullPath = $EnvSource; EntryName = "${EntryPrefix}.env" })
+}
+# Bootstrap auth hash, only when explicitly asked.
+if ($IncludeBootstrapAuth) {
+    $filesToZip.Add([PSCustomObject]@{ FullPath = $DeployAuthPath; EntryName = "${EntryPrefix}storage/app/deploy-auth.json" })
+}
 
 # --- Zip with .NET ZipArchive ----------------------------------------------
 if (Test-Path -LiteralPath $ZipPath) {
     Remove-Item -LiteralPath $ZipPath -Force
 }
-Write-Host "==> Creating $ZipName"
+Write-Host "==> Creating $ZipPath"
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -212,13 +269,57 @@ $zipInfo = Get-Item -LiteralPath $ZipPath
 Write-Host "==> Done: $ZipName ($($zipInfo.Length) bytes, $($filesToZip.Count) files)"
 Write-Host ""
 Write-Host "Next steps (see server\README.md for the full cPanel guide):"
-Write-Host "  1. Upload $ZipName in cPanel File Manager into the folder that holds server/, then extract it there."
-Write-Host "  2. Run migrations in cPanel Terminal:  cd server && php artisan migrate --force"
+if ($Flat) {
+    Write-Host "  Flat zip: the server contents (app/, public/, vendor/, artisan) are"
+    Write-Host "  at the zip root, with no server/ prefix."
+    if ($SkipEnv) {
+        Write-Host "  1. This is the auto-deploy zip: it contains no .env, so the .env"
+        Write-Host "     already on the server stays untouched. Feed it to the"
+        Write-Host "     self-update endpoint, or upload it in cPanel File Manager"
+        Write-Host "     into the server/ folder and extract it there."
+    } else {
+        Write-Host "  1. Upload $ZipName in cPanel File Manager into the server/"
+        Write-Host "     folder, then extract it there (document root: public/)."
+    }
+    Write-Host "  2. Run migrations in cPanel Terminal, from the server/ folder:"
+    Write-Host "     php artisan migrate --force"
+} else {
+    if ($SkipEnv) {
+        Write-Host "  This zip contains no .env, so the server/.env already on cPanel"
+        Write-Host "  stays untouched when you extract over it."
+    }
+    Write-Host "  1. Upload $ZipName in cPanel File Manager into the folder that holds server/, then extract it there."
+    Write-Host "  2. Run migrations in cPanel Terminal:  cd server && php artisan migrate --force"
+}
 Write-Host "  3. Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
 Write-Host ""
 Write-Host "**********************************************************************" -ForegroundColor Yellow
-Write-Host "WARNING: DELETE THE ZIP after uploading/extracting it on cPanel, and" -ForegroundColor Yellow
-Write-Host "delete your local copy when you no longer need it. The zip contains" -ForegroundColor Yellow
-Write-Host "server\.env with production secrets (APP_KEY, database password)." -ForegroundColor Yellow
-Write-Host "Never share it, never commit it to git." -ForegroundColor Yellow
+if ($SkipEnv -and -not $IncludeBootstrapAuth) {
+    Write-Host "NOTE: this zip contains no .env and no deploy-auth file, so it holds" -ForegroundColor Yellow
+    Write-Host "no production secrets. Still never commit it to git." -ForegroundColor Yellow
+} elseif ($SkipEnv) {
+    Write-Host "WARNING: DELETE THE ZIP after using it on cPanel, and delete your" -ForegroundColor Yellow
+    Write-Host "local copy when you no longer need it. It contains no .env, but it" -ForegroundColor Yellow
+    Write-Host "does contain ${EntryPrefix}storage/app/deploy-auth.json (bootstrap" -ForegroundColor Yellow
+    Write-Host "auth hash). Never share it, never commit it to git." -ForegroundColor Yellow
+} elseif ($EnvIsExample) {
+    Write-Host "WARNING: this zip ships .env.example as ${EntryPrefix}.env - a" -ForegroundColor Yellow
+    Write-Host "placeholder with no production secrets, and NOT production-ready." -ForegroundColor Yellow
+    Write-Host "Set APP_KEY, APP_URL and the MySQL DB_* values on cPanel before" -ForegroundColor Yellow
+    Write-Host "running migrations. Delete the zip after extracting it; never" -ForegroundColor Yellow
+    Write-Host "commit it to git." -ForegroundColor Yellow
+    if ($IncludeBootstrapAuth) {
+        Write-Host "It also contains ${EntryPrefix}storage/app/deploy-auth.json" -ForegroundColor Yellow
+        Write-Host "(bootstrap auth hash): never share it." -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "WARNING: DELETE THE ZIP after uploading/extracting it on cPanel, and" -ForegroundColor Yellow
+    Write-Host "delete your local copy when you no longer need it. The zip contains" -ForegroundColor Yellow
+    Write-Host "${EntryPrefix}.env with production secrets (APP_KEY, database password)." -ForegroundColor Yellow
+    if ($IncludeBootstrapAuth) {
+        Write-Host "It also contains ${EntryPrefix}storage/app/deploy-auth.json" -ForegroundColor Yellow
+        Write-Host "(bootstrap auth hash)." -ForegroundColor Yellow
+    }
+    Write-Host "Never share it, never commit it to git." -ForegroundColor Yellow
+}
 Write-Host "**********************************************************************" -ForegroundColor Yellow

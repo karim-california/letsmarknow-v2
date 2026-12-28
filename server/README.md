@@ -149,46 +149,45 @@ username and adjust paths to where you extract the deploy zip.
    writable by the web server (usually `755`/`775` after extraction; fix in
    File Manager if you see permission errors).
 
-## Deploying (each release)
+## First upload (manual, one time)
 
-Build the zip locally from the repo root — the scripts run
-`composer install --no-dev`, build the frontend assets, and zip `server/`
-including `vendor/`, `public/build/`, and `.env`, while excluding
-`node_modules`, `database/*.sqlite*`, storage logs/cache/sessions, `tests`,
-and `.git`:
+Self-update matches the wp-exam pattern: the first zip goes up by hand
+carrying the bootstrap deploy-auth hash, then every later deploy is one
+command against the endpoint. The plaintext deploy token never goes to
+the server; only its SHA-256 hash does.
 
-```sh
-# Linux / macOS / Git Bash
-./deploy-cpanel.sh
-```
+1. Generate the deploy token (once; `-Force`/`--force` rotates it):
 
-```powershell
-# Windows PowerShell 5.1
-.\deploy-cpanel.ps1
-```
+   ```powershell
+   .\scripts\init-deploy-auth.ps1
+   ```
 
-Flags: `--skip-build` / `-SkipBuild` zips without rebuilding (vendor and
-`public/build` must already exist); `--allow-example-env` /
-`-AllowExampleEnv` ships `.env.example` as `.env` when `server/.env` is
-missing (placeholder only — you must then set `APP_KEY`, `APP_URL`, and the
-MySQL `DB_*` values on the server before migrating). Without that flag, a
-missing `server/.env` fails the script on purpose.
+   ```sh
+   ./scripts/init-deploy-auth.sh
+   ```
 
-Before building, make sure `server/.env` is the **production** `.env`
-(`APP_ENV=production`, `APP_DEBUG=false`, `DB_CONNECTION=mysql`) — the
-scripts warn if it does not look like one, because extracting the zip
-overwrites the live `.env` with whatever is in the zip.
+   This writes `server/storage/app/deploy-auth.json` (hash only,
+   gitignored) and prints `LMN_DEPLOY_TOKEN=...`. Put that line in the
+   **repo-root** `.env` (gitignored) on your machine. Never commit it.
 
-Then:
+2. Make sure `server/.env` is the production `.env` (MySQL values from
+   the one-time setup above), then build the first zip **with bootstrap
+   auth**:
 
-1. In cPanel File Manager, upload `letsmarknow-cpanel-<DD-MMM-YY>.zip` into
-   the folder that **holds** `server/` (e.g. `/home/USER/letsmarknow/`),
-   and extract it there so it creates/updates `server/`.
-2. **Delete the zip from cPanel immediately after extracting**, and delete
-   your local copy when done. The zip contains `server/.env` with
-   production secrets (APP_KEY, database password) — never share it and
-   never commit it to git.
-3. In cPanel Terminal, run migrations and clear stale caches:
+   ```powershell
+   .\deploy-cpanel.ps1 -IncludeBootstrapAuth
+   ```
+
+   ```sh
+   ./deploy-cpanel.sh --include-bootstrap-auth
+   ```
+
+3. In cPanel File Manager, upload the zip into the folder that will
+   **hold** `server/` (e.g. `/home/USER/letsmarknow/`), extract it there,
+   then **delete the zip** (it contains `server/.env` secrets and the
+   deploy-auth hash). Point the subdomain document root at
+   `server/public`.
+4. In cPanel Terminal, run migrations once:
 
    ```sh
    cd ~/letsmarknow/server
@@ -196,30 +195,62 @@ Then:
    php artisan optimize:clear
    ```
 
-4. Verify: open `https://letsmarknow.riseup-asia.co/`, `/login`, and
-   `https://letsmarknow.riseup-asia.co/api/v1/health` (expect
-   `"status": "ok"` with `"database": "ok"`).
+5. Verify the endpoint answers with your token (from the repo root):
 
-## Updating an existing install (preserving `.env` and the database)
+   ```powershell
+   .\scripts\auto-deploy.ps1 -VerifyOnly
+   ```
 
-- **Database:** live data is in MySQL, and the zip never contains a
-  database file, so extracting a new zip cannot overwrite your data.
-  `php artisan migrate --force` only applies new migrations. Never run
-  `migrate:fresh` or seeders against the live database.
-- **`.env`:** extraction *does* overwrite `server/.env` with the zip's copy.
-  Either keep your local `server/.env` as the exact production copy before
-  building the zip, or back up the live `.env` first (download it, or copy
-  it outside `server/` in File Manager) and restore it after extracting,
-  **before** running migrations.
-- **Uploaded files:** anything under `server/storage/app/` on the server is
-  preserved — the zip contains only placeholder `.gitignore` files there,
-  and extraction does not delete existing files. (For the same reason, files
-  removed from the codebase in a new release linger after an overwrite
-  extract; if that ever matters, extract into a fresh folder, copy over the
-  backed-up `.env` and `storage/app/`, then swap the folders and re-point
-  the document root.)
-- After every update: `php artisan migrate --force`,
-  `php artisan optimize:clear`, then check `/` and `/api/v1/health`.
+   ```sh
+   ./scripts/auto-deploy.sh --verify-only
+   ```
+
+   Expect `"is_success": true`, `"is_zip_supported": true` and the
+   version from `server/version.json`. Also check `/` and
+   `/api/v1/health`.
+
+## Updating after that (self-update endpoint, one command)
+
+```powershell
+.\scripts\auto-deploy.ps1
+```
+
+```sh
+./scripts/auto-deploy.sh
+```
+
+This builds a **flat** zip (`deploy-cpanel -Flat -SkipEnv`: server
+contents at the zip root, no `.env`, no database, no deploy-auth) and
+posts it to `POST /api/v1/system/self-update` with the deploy token
+(`LMN_DEPLOY_TOKEN` / `LMN_DEPLOY_URL` from repo-root `.env` or the
+environment; default URL `https://letsmarknow.riseup-asia.co`).
+Flags: `-VerifyOnly`/`--verify-only`, `-DryRun`/`--dry-run`,
+`-SkipBuild`/`--skip-build`.
+
+The endpoint validates the token (Bearer or `X-Deploy-Token`,
+constant-time hash compare), rejects unsafe paths and zips missing
+`artisan`, `public/index.php` or `vendor/autoload.php` before
+extracting anything, then extracts over the server root **preserving
+`.env`, all of `storage/` (including `deploy-auth.json`) and any
+SQLite database**, runs `php artisan migrate --force`, clears
+config/route/view caches, and reports `extracted_count`,
+`skipped_protected_count`, the migrate result and the new version.
+Maintenance mode is on during extract+migrate and always switched
+back off. If migrations fail, the response says files were extracted
+but `is_success` is false — check the message, fix, and redeploy.
+
+Manual zip upload still works as a fallback (build without `-Flat`,
+extract over the folder holding `server/`), but note it overwrites
+`server/.env` with the zip copy, so keep the local production `.env`
+exact or back up the live one first. Live data is in MySQL and the zip
+never contains a database file, so no deploy path can overwrite data.
+Never run `migrate:fresh` or seeders against the live database.
+
+**Token rotation:** run `init-deploy-auth` with `-Force`/`--force`,
+update `LMN_DEPLOY_TOKEN` in your repo-root `.env`, then upload the new
+`server/storage/app/deploy-auth.json` to the same path on cPanel by
+hand (File Manager) — the endpoint deliberately never overwrites it,
+so rotation cannot ride an auto-deploy. Verify with `-VerifyOnly`.
 
 ## Pointing the Chrome extension at this server
 
@@ -233,6 +264,5 @@ VITE_API_URL=https://letsmarknow.riseup-asia.co/api/v1
 
 and rebuild the extension. If Google sign-in is enabled, also set
 `VITE_GOOGLE_CLIENT_ID` in the same file to the same client ID as the
-server's `GOOGLE_CLIENT_ID`. Until the deploy is proven live, leave the
-extension pointed wherever it points today — this server is **not live
-yet**.
+server's `GOOGLE_CLIENT_ID`. The extension already defaults to that URL; it will start working
+against the real server as soon as the first manual upload is live.
