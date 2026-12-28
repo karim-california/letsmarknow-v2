@@ -1,9 +1,12 @@
 # LetsMarkNow server (Laravel + Inertia)
 
 One Laravel app serving the backend API and the web UI together, built for
-cPanel shared hosting: one subdomain, document root `letsmarknow/public`, PHP 8.2+,
-MySQL, and a single cron job. Node is needed only at build time on your own
-machine, never on cPanel. There is no long-running worker process.
+cPanel shared hosting: one subdomain, document root `letsmarknow/public`,
+PHP 8.2+, and a single cron job. The deploy zip is fully automated: one
+command builds it, and after extract + document root the site just works
+(SQLite database auto-created, migrations auto-run). No MySQL creation,
+no manual `.env` editing, no Terminal. Node is needed only at build time
+on your own machine, never on cPanel. There is no long-running worker.
 
 > **Status: not live yet.** Nothing has been deployed to cPanel yet.
 > The deploy zip unzips into ONE folder, `letsmarknow/`, holding the
@@ -15,7 +18,8 @@ machine, never on cPanel. There is no long-running worker process.
 
 Stack: Laravel 13, PHP 8.2+ (developed on 8.3), Inertia.js + React +
 Tailwind 4, Sanctum bearer tokens for the Chrome extension, session cookie
-for the web UI, SQLite locally, MySQL on cPanel.
+for the web UI, SQLite everywhere by default (MySQL is an optional
+override, see below).
 
 Data hierarchy: Organization > Space > Collection > Group > Item, plus tags.
 
@@ -84,8 +88,9 @@ Honest limits, by design:
 
 ## cPanel one-time setup
 
-Do this once, before the first deploy. Replace `USER` with your cPanel
-username and adjust paths to where you extract the deploy zip.
+Only two things are manual, once: the subdomain and PHP version.
+Everything else (production `.env`, APP_KEY, deploy token, database,
+migrations) is automated by the deploy zip.
 
 1. **Subdomain + document root.** The deploy zip unzips into one folder,
    `letsmarknow/`, with everything inside it. In cPanel > Domains (or
@@ -97,47 +102,10 @@ username and adjust paths to where you extract the deploy zip.
 2. **PHP version.** In cPanel > MultiPHP Manager, set the subdomain to
    PHP 8.2 or newer. In MultiPHP INI Editor / Select PHP Version, make sure
    these extensions are enabled: `mbstring`, `xml` (dom), `curl`, `zip`,
-   `bcmath`, `pdo_mysql`, `fileinfo`, `tokenizer`, `openssl`, `ctype`, `json`.
-3. **MySQL database.** In cPanel > MySQL Databases, create a database and a
-   user, add the user to the database with **All Privileges**. cPanel
-   prefixes both names with your username, e.g. `USER_letsmarknow`. Note the
-   exact database name, username, and password for `.env`.
-4. **Production `.env`.** The deploy zip ships it as `letsmarknow/.env` (see deploy
-   steps). It must contain production values like:
-
-   ```ini
-   APP_NAME=LetsMarkNow
-   APP_ENV=production
-   APP_DEBUG=false
-   APP_KEY=base64:...        # generate once, keep stable across deploys
-   APP_URL=https://letsmarknow.riseup-asia.co
-
-   DB_CONNECTION=mysql
-   DB_HOST=127.0.0.1
-   DB_PORT=3306
-   DB_DATABASE=USER_letsmarknow
-   DB_USERNAME=USER_letsmarknow
-   DB_PASSWORD=...
-
-   SESSION_DRIVER=file
-   CACHE_STORE=file
-   QUEUE_CONNECTION=sync
-   AUTO_MIGRATE=true
-
-   # Optional: Google sign-in. Leave empty to disable it (endpoint fails
-   # closed). When set, it must match the extension's VITE_GOOGLE_CLIENT_ID.
-   GOOGLE_CLIENT_ID=
-
-   # Leave empty until a real billing provider is integrated.
-   BILLING_PROVIDER=
-   ```
-
-   `APP_KEY` encrypts sessions/cookies: generate it once
-   (`php artisan key:generate` locally, or copy the value from your local
-   production `.env`) and never change it on a live site, or existing
-   sessions and encrypted data break.
-5. **Cron job.** In cPanel > Cron Jobs, add a job that runs **every
-   minute** (Laravel scheduler; also drains the database queue housekeeping):
+   `bcmath`, `pdo_sqlite`, `sqlite3`, `fileinfo`, `tokenizer`, `openssl`,
+   `ctype`, `json`. (`pdo_mysql` only if you choose the MySQL override.)
+3. **Cron job (optional, for the scheduler).** In cPanel > Cron Jobs, add
+   a job that runs **every minute**:
 
    ```
    php /home/USER/letsmarknow/artisan schedule:run >> /dev/null 2>&1
@@ -146,59 +114,71 @@ username and adjust paths to where you extract the deploy zip.
    Use a PHP 8.2+ binary: if plain `php` on your host is older, use the
    versioned path your host provides (check in cPanel Terminal with
    `php -v` and `which php`, e.g. `/opt/cpanel/ea-php82/root/usr/bin/php`).
-6. **Permissions.** `letsmarknow/storage/` and `letsmarknow/bootstrap/cache/` must be
-   writable by the web server (usually `755`/`775` after extraction; fix in
-   File Manager if you see permission errors).
+   The site itself works without cron; it only drives scheduled
+   housekeeping.
+4. **Permissions.** `letsmarknow/storage/`, `letsmarknow/bootstrap/cache/`
+   and `letsmarknow/database/` must be writable by the web server
+   (usually `755`/`775` after extraction; fix in File Manager if you see
+   permission errors). The SQLite file is created inside `database/`.
+
+No MySQL database to create, no `.env` to edit, no APP_KEY to generate:
+`deploy-cpanel` auto-generates the production `server/.env` (SQLite,
+random APP_KEY, production URL) on first build and reuses it after that.
+
+**Optional MySQL override.** SQLite is the automated default and is
+enough for this app. If you ever want MySQL instead: create the database
+and user in cPanel > MySQL Databases (add user with **All Privileges**),
+then set `DB_CONNECTION=mysql` plus `DB_HOST`/`DB_PORT`/`DB_DATABASE`/
+`DB_USERNAME`/`DB_PASSWORD` in `server/.env` before building. A MySQL
+`.env` is respected as-is and never silently overridden; to switch back
+to automated SQLite, rebuild with `-AutoEnv`/`--auto-env` (below).
 
 ## First upload (manual, one time)
 
-Self-update matches the wp-exam pattern: the first zip goes up by hand
-carrying the bootstrap deploy-auth hash, then every later deploy is one
-command against the endpoint. The plaintext deploy token never goes to
-the server; only its SHA-256 hash does.
+One command builds everything. Self-update matches the wp-exam pattern:
+the first zip goes up by hand carrying the bootstrap deploy-auth hash,
+then every later deploy is one command against the endpoint. The
+plaintext deploy token never goes to the server; only its SHA-256 hash
+does.
 
-1. Generate the deploy token (once; `-Force`/`--force` rotates it):
+1. Build the zip — plain, no switches, no preparation:
 
    ```powershell
-   .\scripts\init-deploy-auth.ps1
+   .\deploy-cpanel.ps1
    ```
 
    ```sh
-   ./scripts/init-deploy-auth.sh
+   ./deploy-cpanel.sh
    ```
 
-   This writes `server/storage/app/deploy-auth.json` (hash only,
-   gitignored) and prints `LMN_DEPLOY_TOKEN=...`. Put that line in the
-   **repo-root** `.env` (gitignored) on your machine. Never commit it.
+   On the first build this automatically:
+   - generates the production `server/.env` if missing or still a
+     placeholder (SQLite, random `APP_KEY`,
+     `APP_URL=https://letsmarknow.riseup-asia.co`) and saves it locally
+     so later builds reuse the same APP_KEY;
+   - generates the deploy token, saves it to repo-root **`.env.local`**
+     (gitignored — root `.env` is tracked in this repo, never put the
+     token there), prints it once, and includes the bootstrap auth hash
+     in this first zip. Later builds skip the hash automatically.
+     (`-IncludeBootstrapAuth`/`--include-bootstrap-auth` forces including
+     it, e.g. for a fresh server; `scripts/init-deploy-auth` still exists
+     for manual token rotation with `-Force`/`--force`.)
 
-2. Make sure `server/.env` is the production `.env` (MySQL values from
-   the one-time setup above), then build the first zip **with bootstrap
-   auth**:
-
-   ```powershell
-   .\deploy-cpanel.ps1 -IncludeBootstrapAuth
-   ```
-
-   ```sh
-   ./deploy-cpanel.sh --include-bootstrap-auth
-   ```
-
-3. In cPanel File Manager, upload the zip into your **home folder**
+2. In cPanel File Manager, upload the zip into your **home folder**
    (the one that holds `public_html`), extract it there, then **delete
    the zip** (it contains `letsmarknow/.env` secrets and the deploy-auth
    hash). Unzipping creates one folder, `letsmarknow/`, with everything
    inside: `app/`, `public/`, `vendor/`, `artisan`, `.env`,
    `database/migrations`, `version.json`, `public/build`. Point the
    subdomain document root at `letsmarknow/public`.
-4. Open `https://letsmarknow.riseup-asia.co/` once. Pending migrations
-   (and the idempotent plans/feature-flags seed) run **automatically on
-   the first request** — no Terminal step. A flag file in
-   `letsmarknow/storage/app/` records the applied migration hash, so it
-   does not run again unless new migration files arrive. If the
-   database settings in `.env` are wrong, the page shows a plain
-   "still setting up" 503 and the error is logged; fix `.env` and reload.
-
-5. Verify the endpoint answers with your token (from the repo root):
+3. Open `https://letsmarknow.riseup-asia.co/` once. The SQLite database
+   file (`letsmarknow/database/database.sqlite`, folders included) is
+   **auto-created**, and pending migrations plus the idempotent
+   plans/feature-flags seed run **automatically on the first request** —
+   no Terminal step. A flag file in `letsmarknow/storage/app/` records
+   the applied migration hash, so it does not run again unless new
+   migration files arrive or the database file is deleted.
+4. Verify the endpoint answers with your token (from the repo root):
 
    ```powershell
    .\scripts\auto-deploy.ps1 -VerifyOnly
@@ -211,6 +191,25 @@ the server; only its SHA-256 hash does.
    Expect `"is_success": true`, `"is_zip_supported": true` and the
    version from `server/version.json`. Also check `/` and
    `/api/v1/health`.
+
+### Troubleshooting: "still setting up its database" 503
+
+That page means auto-migrate could not connect to the configured
+database — usually an old hand-made `.env` pointing at a MySQL database
+that does not exist. Two fixes, either one:
+
+- **Fastest, on cPanel:** edit `letsmarknow/.env` in File Manager, change
+  `DB_CONNECTION=mysql` to `DB_CONNECTION=sqlite`, save, reload the
+  site. The SQLite file and tables are created automatically. (The
+  `DB_HOST`/`DB_DATABASE`/etc. lines are then ignored.)
+- **Rebuild automated:** run `.\deploy-cpanel.ps1 -AutoEnv` (bash:
+  `./deploy-cpanel.sh --auto-env`). This backs up your current
+  `server/.env` to `server/.env.bak-<date>` locally (never in the zip),
+  generates a fresh automated SQLite `.env`, and builds the zip.
+  Re-upload and extract over `letsmarknow/` in your home folder, delete
+  the zip, reload the site. Note this also generates a new APP_KEY, so
+  existing sessions are invalidated — fine before launch, avoid it on a
+  site with real users (use the one-line `.env` edit there instead).
 
 ## Updating after that (self-update endpoint, one command)
 
@@ -225,8 +224,9 @@ the server; only its SHA-256 hash does.
 This builds a **flat** zip (`deploy-cpanel -Flat -SkipEnv`: app
 contents at the zip root, no `.env`, no database, no deploy-auth) and
 posts it to `POST /api/v1/system/self-update` with the deploy token
-(`LMN_DEPLOY_TOKEN` / `LMN_DEPLOY_URL` from repo-root `.env` or the
-environment; default URL `https://letsmarknow.riseup-asia.co`).
+(`LMN_DEPLOY_TOKEN` / `LMN_DEPLOY_URL` from repo-root `.env.local`,
+then `.env`, or the environment; default URL
+`https://letsmarknow.riseup-asia.co`).
 Flags: `-VerifyOnly`/`--verify-only`, `-DryRun`/`--dry-run`,
 `-SkipBuild`/`--skip-build`.
 
@@ -245,12 +245,15 @@ but `is_success` is false — check the message, fix, and redeploy.
 Manual zip upload still works as a fallback (build without `-Flat`,
 extract in your home folder over `letsmarknow/`), but note it overwrites
 `letsmarknow/.env` with the zip copy, so keep the local production `.env`
-exact or back up the live one first. Live data is in MySQL and the zip
-never contains a database file, so no deploy path can overwrite data.
-Never run `migrate:fresh` or seeders against the live database.
+exact or back up the live one first. Live data is in
+`letsmarknow/database/database.sqlite` (or MySQL if you chose that
+override); the zip never contains a database file and self-update
+preserves `.env`, all of `storage/` and any `*.sqlite` file, so no
+deploy path can overwrite data. Never run `migrate:fresh` or seeders
+against the live database.
 
 **Token rotation:** run `init-deploy-auth` with `-Force`/`--force`,
-update `LMN_DEPLOY_TOKEN` in your repo-root `.env`, then upload the new
+update `LMN_DEPLOY_TOKEN` in your repo-root `.env.local`, then upload the new
 `server/storage/app/deploy-auth.json` to `letsmarknow/storage/app/` on cPanel by
 hand (File Manager) — the endpoint deliberately never overwrites it,
 so rotation cannot ride an auto-deploy. Verify with `-VerifyOnly`.

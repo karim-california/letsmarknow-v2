@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Throwable;
@@ -26,7 +27,9 @@ class AutoMigrator
 
         $hash = $this->migrationsHash();
 
-        if ($this->flagMatches($hash)) {
+        // A matching flag only skips when the SQLite file still exists;
+        // a deleted database file must be recreated and migrated again.
+        if ($this->flagMatches($hash) && ! $this->sqliteDatabaseMissing()) {
             return;
         }
 
@@ -44,9 +47,14 @@ class AutoMigrator
             }
 
             // Another request may have finished while we waited.
-            if ($this->flagMatches($hash)) {
+            if ($this->flagMatches($hash) && ! $this->sqliteDatabaseMissing()) {
                 return;
             }
+
+            // Default production database is a SQLite file inside the app:
+            // create parent directories + the file so first install needs
+            // no MySQL database, no Terminal, no manual step at all.
+            $this->ensureSqliteDatabaseFile();
 
             $exitCode = Artisan::call('migrate', ['--force' => true]);
             if ($exitCode !== 0) {
@@ -80,6 +88,54 @@ class AutoMigrator
         }
 
         return hash_final($context);
+    }
+
+    /**
+     * Absolute path of the default SQLite database file, or null when the
+     * default connection is not a file-backed SQLite database (MySQL
+     * override, :memory:, URL-based config).
+     */
+    private function sqliteDatabasePath(): ?string
+    {
+        if (config('database.default') !== 'sqlite') {
+            return null;
+        }
+
+        $database = (string) config('database.connections.sqlite.database', '');
+        if ($database === '' || $database === ':memory:') {
+            return null;
+        }
+
+        $isAbsolute = str_starts_with($database, '/')
+            || preg_match('/^[A-Za-z]:[\\\\\/]/', $database) === 1;
+
+        return $isAbsolute ? $database : base_path($database);
+    }
+
+    private function sqliteDatabaseMissing(): bool
+    {
+        $path = $this->sqliteDatabasePath();
+
+        return $path !== null && ! is_file($path);
+    }
+
+    private function ensureSqliteDatabaseFile(): void
+    {
+        $path = $this->sqliteDatabasePath();
+        if ($path === null || is_file($path)) {
+            return;
+        }
+        if (is_dir($path)) {
+            throw new RuntimeException("Auto-migrate SQLite path is a directory: {$path}");
+        }
+
+        $this->ensureDirectory(dirname($path));
+        if (@touch($path) === false && ! is_file($path)) {
+            throw new RuntimeException("Auto-migrate cannot create SQLite database file: {$path}");
+        }
+
+        // Drop any connection opened before the file existed.
+        DB::purge('sqlite');
     }
 
     private function flagMatches(string $hash): bool

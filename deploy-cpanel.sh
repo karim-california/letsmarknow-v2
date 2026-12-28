@@ -2,16 +2,22 @@
 # Build a cPanel deploy zip for the LetsMarkNow Laravel + Inertia server.
 #
 # Usage:
-#   ./deploy-cpanel.sh                      # composer install --no-dev + npm build + zip
+#   ./deploy-cpanel.sh                      # FULLY AUTOMATED first deploy: auto-creates
+#                                           # production server/.env (SQLite) and the deploy
+#                                           # token if missing, then build + zip
+#   ./deploy-cpanel.sh --auto-env           # regenerate automated SQLite server/.env
+#                                           # (old one backed up to server/.env.bak-<date>)
 #   ./deploy-cpanel.sh --skip-build         # zip only (vendor/ and public/build must exist)
-#   ./deploy-cpanel.sh --allow-example-env  # if server/.env is missing, ship .env.example as .env
+#   ./deploy-cpanel.sh --allow-example-env  # legacy: ship .env.example as .env (not automated)
 #   ./deploy-cpanel.sh --flat               # server contents at zip root (app/, public/,
 #                                           # vendor/, artisan, version.json, ...), no server/ prefix
 #   ./deploy-cpanel.sh --skip-env           # no .env in the zip at all (auto-deploy;
 #                                           # the .env already on the server stays untouched)
 #   ./deploy-cpanel.sh --include-bootstrap-auth
 #                                           # also ship storage/app/deploy-auth.json
-#                                           # (hash only; fails if that file is missing)
+#                                           # (hash only; auto-created if missing).
+#                                           # Plain non-flat builds auto-include it on the
+#                                           # first build only; later builds skip it.
 #   ./deploy-cpanel.sh --output <name-or-path>
 #                                           # zip filename (repo root) or path override
 #
@@ -28,12 +34,13 @@
 # Excluded: node_modules, database/*.sqlite*, storage logs/cache/sessions
 # (plus compiled views, testing and inertia-devtools artifacts), tests, .git,
 # bootstrap/cache/*.php, .phpunit.result.cache, .env.* backups (except
-# .env.example), storage/app/deploy-auth.json (unless
-# --include-bootstrap-auth), and the public/storage symlink (recreate with
+# .env.example), storage/app/deploy-auth.json (unless bootstrap auth is
+# included), server/.env.bak-* backups, and the public/storage symlink (recreate with
 # "php artisan storage:link" on the server if ever needed).
 set -euo pipefail
 
 SKIP_BUILD=0
+AUTO_ENV=0
 ALLOW_EXAMPLE_ENV=0
 FLAT=0
 INCLUDE_BOOTSTRAP_AUTH=0
@@ -43,6 +50,7 @@ OUTPUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --skip-build) SKIP_BUILD=1 ;;
+        --auto-env) AUTO_ENV=1 ;;
         --allow-example-env) ALLOW_EXAMPLE_ENV=1 ;;
         --flat) FLAT=1 ;;
         --include-bootstrap-auth) INCLUDE_BOOTSTRAP_AUTH=1 ;;
@@ -59,7 +67,7 @@ while [ $# -gt 0 ]; do
             ;;
         *)
             echo "ERROR: unknown argument: $1" >&2
-            echo "Usage: $0 [--skip-build] [--allow-example-env] [--flat] [--skip-env] [--include-bootstrap-auth] [--output <name-or-path>]" >&2
+            echo "Usage: $0 [--auto-env] [--skip-build] [--allow-example-env] [--flat] [--skip-env] [--include-bootstrap-auth] [--output <name-or-path>]" >&2
             exit 2
             ;;
     esac
@@ -68,6 +76,10 @@ done
 
 if [ "$SKIP_ENV" -eq 1 ] && [ "$ALLOW_EXAMPLE_ENV" -eq 1 ]; then
     echo "ERROR: --skip-env and --allow-example-env cannot be combined." >&2
+    exit 2
+fi
+if [ "$SKIP_ENV" -eq 1 ] && [ "$AUTO_ENV" -eq 1 ]; then
+    echo "ERROR: --skip-env and --auto-env cannot be combined." >&2
     exit 2
 fi
 if [ -n "$OUTPUT" ] && [ -z "${OUTPUT##*/}" ]; then
@@ -117,11 +129,165 @@ fail() {
 [ -f "$SERVER_DIR/composer.json" ] || fail "server/composer.json not found - is this the letsmarknow-v2 repo root?"
 [ -f "$SERVER_DIR/package.json" ] || fail "server/package.json not found - is this the letsmarknow-v2 repo root?"
 
-# --- Bootstrap auth (only when explicitly asked) ---------------------------
-# storage/app/deploy-auth.json holds a hash only, never a plain token. It is
-# excluded from every zip unless --include-bootstrap-auth is passed.
-if [ "$INCLUDE_BOOTSTRAP_AUTH" -eq 1 ] && [ ! -f "$DEPLOY_AUTH_PATH" ]; then
-    fail "--include-bootstrap-auth was passed but server/storage/app/deploy-auth.json is missing. Create it first (hash only), or drop the flag."
+# --- Automated first-deploy setup -------------------------------------------
+# Plain "./deploy-cpanel.sh" does everything: production server/.env
+# (SQLite, random APP_KEY) and the deploy token are auto-created when
+# missing, so the zip works after extract + document root + open site.
+# No MySQL creation, no manual .env editing, no init-deploy-auth step.
+ROOT_ENV_LOCAL="$SCRIPT_DIR/.env.local"
+
+env_value_from() {
+    # env_value_from <file> <KEY>: print value or nothing.
+    [ -f "$1" ] || return 0
+    awk -F= -v key="$2" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "$1" | tr -d '\r'
+}
+
+random_base64_32() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -base64 32 | tr -d '\n'
+    else
+        head -c 32 /dev/urandom | base64 | tr -d '\n'
+    fi
+}
+
+random_hex_32() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 32
+    else
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+    fi
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s' "$1" | sha256sum | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1
+    else
+        printf '%s' "$1" | openssl dgst -sha256 | sed 's/^.*= //'
+    fi
+}
+
+backup_server_env() {
+    [ -f "$SERVER_DIR/.env" ] || return 0
+    backup="$SERVER_DIR/.env.bak-$DATE_TAG"
+    n=2
+    while [ -e "$backup" ]; do
+        backup="$SERVER_DIR/.env.bak-$DATE_TAG-$n"
+        n=$((n + 1))
+    done
+    cp "$SERVER_DIR/.env" "$backup"
+    echo "==> Backed up existing server/.env to server/$(basename "$backup") (local only, never in the zip)"
+}
+
+generate_automated_env() {
+    # Persist as server/.env so later builds reuse the same APP_KEY.
+    app_key="base64:$(random_base64_32)"
+    cat > "$SERVER_DIR/.env" <<EOF
+APP_NAME=LetsMarkNow
+APP_ENV=production
+APP_KEY=$app_key
+APP_DEBUG=false
+APP_URL=https://letsmarknow.riseup-asia.co
+
+APP_LOCALE=en
+APP_FALLBACK_LOCALE=en
+APP_FAKER_LOCALE=en_US
+
+# Pending migrations run automatically on first request (no Terminal step).
+AUTO_MIGRATE=true
+
+APP_MAINTENANCE_DRIVER=file
+BCRYPT_ROUNDS=12
+
+LOG_CHANNEL=stack
+LOG_STACK=single
+LOG_DEPRECATIONS_CHANNEL=null
+LOG_LEVEL=warning
+
+# Automated default: SQLite file inside the app, auto-created on first
+# request. No MySQL database needs to be created by hand.
+DB_CONNECTION=sqlite
+# Optional MySQL override (create database/user in cPanel first):
+# DB_CONNECTION=mysql
+# DB_HOST=127.0.0.1
+# DB_PORT=3306
+# DB_DATABASE=cpaneluser_letsmarknow
+# DB_USERNAME=cpaneluser_letsmarknow
+# DB_PASSWORD=
+
+SESSION_DRIVER=file
+SESSION_LIFETIME=120
+SESSION_ENCRYPT=false
+SESSION_PATH=/
+SESSION_DOMAIN=null
+
+BROADCAST_CONNECTION=log
+FILESYSTEM_DISK=local
+QUEUE_CONNECTION=sync
+CACHE_STORE=file
+
+MAIL_MAILER=log
+MAIL_FROM_ADDRESS="hello@example.com"
+MAIL_FROM_NAME="\${APP_NAME}"
+
+VITE_APP_NAME="\${APP_NAME}"
+
+# Google sign-in (ID token audience). Leave empty to disable; endpoint fails closed.
+GOOGLE_CLIENT_ID=
+# Billing provider is not configured yet (checkout returns 503 provider_not_configured).
+BILLING_PROVIDER=
+EOF
+    echo "==> Auto-generated production server/.env (SQLite, random APP_KEY, APP_URL=https://letsmarknow.riseup-asia.co)"
+    echo "    Saved as server/.env so later builds reuse the same APP_KEY. Never commit it."
+}
+
+env_is_placeholder() {
+    # Example/placeholder .env: no APP_KEY, localhost/example URL, or
+    # placeholder database name. Such a file can never work in production.
+    [ -f "$SERVER_DIR/.env" ] || return 0
+    key="$(env_value_from "$SERVER_DIR/.env" APP_KEY)"
+    [ -n "$key" ] || return 0
+    url="$(env_value_from "$SERVER_DIR/.env" APP_URL)"
+    case "$url" in
+        *localhost*|*example.com*|"") return 0 ;;
+    esac
+    db="$(env_value_from "$SERVER_DIR/.env" DB_DATABASE)"
+    case "$db" in
+        cpaneluser_*|USER_*|your_*|placeholder*) return 0 ;;
+    esac
+    return 1
+}
+
+init_deploy_auth() {
+    # Same as scripts/init-deploy-auth.sh, plus saving the token to the
+    # repo-root .env.local (gitignored; root .env is tracked in this repo,
+    # so the token must never go there). Token printed once, here.
+    token="$(random_hex_32)"
+    token_hash="$(sha256_of "$token")"
+    created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mkdir -p "$(dirname "$DEPLOY_AUTH_PATH")"
+    printf '{\n    "token_sha256": "%s",\n    "created_at": "%s"\n}\n' \
+        "$token_hash" "$created_at" > "$DEPLOY_AUTH_PATH"
+    if [ -f "$ROOT_ENV_LOCAL" ] && [ -n "$(env_value_from "$ROOT_ENV_LOCAL" LMN_DEPLOY_TOKEN)" ]; then
+        # Replace the old token line, keep everything else.
+        tmp_env="$(mktemp)"
+        awk -F= '$1 != "LMN_DEPLOY_TOKEN"' "$ROOT_ENV_LOCAL" > "$tmp_env"
+        mv "$tmp_env" "$ROOT_ENV_LOCAL"
+    fi
+    printf 'LMN_DEPLOY_TOKEN=%s\n' "$token" >> "$ROOT_ENV_LOCAL"
+    echo "==> Auto-generated deploy token (first build):"
+    echo "      LMN_DEPLOY_TOKEN=$token"
+    echo "    Saved to repo-root .env.local (gitignored); hash in server/storage/app/deploy-auth.json."
+    echo "    Keep it secret, never commit it. Later deploys: ./scripts/auto-deploy.sh"
+}
+
+# Bootstrap auth: explicit flag always ships it (auto-creating if missing);
+# plain non-flat builds auto-create + ship it on the first build only.
+# Flat auto-deploy zips never carry it (the endpoint preserves the live one).
+if [ ! -f "$DEPLOY_AUTH_PATH" ] && { [ "$INCLUDE_BOOTSTRAP_AUTH" -eq 1 ] || [ "$FLAT" -eq 0 ]; }; then
+    init_deploy_auth
+    INCLUDE_BOOTSTRAP_AUTH=1
 fi
 
 # --- Decide which .env goes into the zip -----------------------------------
@@ -129,29 +295,37 @@ ENV_SOURCE=""
 ENV_IS_EXAMPLE=0
 if [ "$SKIP_ENV" -eq 1 ]; then
     echo "==> --skip-env: no .env will be put in the zip (auto-deploy; the .env already on the server stays untouched)"
-elif [ -f "$SERVER_DIR/.env" ]; then
+elif [ "$AUTO_ENV" -eq 1 ]; then
+    backup_server_env
+    generate_automated_env
     ENV_SOURCE="$SERVER_DIR/.env"
-elif [ "$ALLOW_EXAMPLE_ENV" -eq 1 ]; then
+elif [ "$ALLOW_EXAMPLE_ENV" -eq 1 ] && [ ! -f "$SERVER_DIR/.env" ]; then
     [ -f "$SERVER_DIR/.env.example" ] || fail "server/.env is missing and server/.env.example does not exist either."
     ENV_SOURCE="$SERVER_DIR/.env.example"
     ENV_IS_EXAMPLE=1
-    echo "WARNING: server/.env is missing; shipping server/.env.example as ${ENTRY_PREFIX}.env (--allow-example-env)."
-    echo "         That file is NOT production-ready: set APP_KEY, APP_URL and the MySQL"
-    echo "         DB_* values in letsmarknow/.env on cPanel, then open the site."
+    echo "WARNING: shipping server/.env.example as ${ENTRY_PREFIX}.env (--allow-example-env, legacy)."
+    echo "         Prefer plain ./deploy-cpanel.sh: it auto-generates a working production .env."
+elif [ ! -f "$SERVER_DIR/.env" ]; then
+    generate_automated_env
+    ENV_SOURCE="$SERVER_DIR/.env"
+elif env_is_placeholder; then
+    echo "==> server/.env is still an example/placeholder; replacing it with an automated production .env"
+    backup_server_env
+    generate_automated_env
+    ENV_SOURCE="$SERVER_DIR/.env"
 else
-    fail "server/.env is missing. Create a production-ready server/.env first (see server/README.md), or re-run with --allow-example-env to ship .env.example as a placeholder."
+    ENV_SOURCE="$SERVER_DIR/.env"
 fi
 
 # Sanity-warn (never fail) if a real .env does not look production-ready.
 # Only non-secret keys are inspected, and their values are never printed.
 if [ "$SKIP_ENV" -eq 0 ] && [ "$ENV_IS_EXAMPLE" -eq 0 ]; then
-    env_value() {
-        # Print the value of KEY=... from server/.env, or nothing.
-        awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "$SERVER_DIR/.env" | tr -d '\r'
-    }
-    [ "$(env_value APP_ENV)" = "production" ] || echo "WARNING: server/.env APP_ENV is not 'production'."
-    [ "$(env_value APP_DEBUG)" = "false" ] || echo "WARNING: server/.env APP_DEBUG is not 'false'."
-    [ "$(env_value DB_CONNECTION)" = "mysql" ] || echo "WARNING: server/.env DB_CONNECTION is not 'mysql' (cPanel uses MySQL)."
+    [ "$(env_value_from "$SERVER_DIR/.env" APP_ENV)" = "production" ] || echo "WARNING: server/.env APP_ENV is not 'production'."
+    [ "$(env_value_from "$SERVER_DIR/.env" APP_DEBUG)" = "false" ] || echo "WARNING: server/.env APP_DEBUG is not 'false'."
+    if [ "$(env_value_from "$SERVER_DIR/.env" DB_CONNECTION)" = "mysql" ]; then
+        echo "NOTE: server/.env uses MySQL, so that database/user must already exist in cPanel."
+        echo "      For fully automated SQLite instead, re-run with --auto-env (old .env is backed up)."
+    fi
 fi
 
 # --- Build ------------------------------------------------------------------
@@ -374,8 +548,9 @@ else
     echo "     (the one that holds public_html), then extract it there."
     echo "     Unzipping creates one folder: letsmarknow/ with everything inside."
     echo "  2. Point the subdomain document root at letsmarknow/public."
-    echo "  3. Open the site once: pending migrations run automatically on"
-    echo "     the first request. No Terminal step needed."
+    echo "  3. Open the site once: the SQLite database file is auto-created"
+    echo "     and migrations run automatically on the first request."
+    echo "     No MySQL creation, no .env editing, no Terminal step."
 fi
 echo "  Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
 echo ""
@@ -391,9 +566,8 @@ elif [ "$SKIP_ENV" -eq 1 ]; then
 elif [ "$ENV_IS_EXAMPLE" -eq 1 ]; then
     echo "WARNING: this zip ships .env.example as ${ENTRY_PREFIX}.env - a"
     echo "placeholder with no production secrets, and NOT production-ready."
-    echo "Set APP_KEY, APP_URL and the MySQL DB_* values on cPanel before"
-    echo "opening the site. Delete the zip after extracting it; never"
-    echo "commit it to git."
+    echo "Rebuild with plain ./deploy-cpanel.sh for an automated .env instead."
+    echo "Delete the zip after extracting it; never commit it to git."
     if [ "$INCLUDE_BOOTSTRAP_AUTH" -eq 1 ]; then
         echo "It also contains ${ENTRY_PREFIX}storage/app/deploy-auth.json"
         echo "(bootstrap auth hash): never share it."
@@ -401,7 +575,7 @@ elif [ "$ENV_IS_EXAMPLE" -eq 1 ]; then
 else
     echo "WARNING: DELETE THE ZIP after uploading/extracting it on cPanel, and"
     echo "delete your local copy when you no longer need it. The zip contains"
-    echo "${ENTRY_PREFIX}.env with production secrets (APP_KEY, database password)."
+    echo "${ENTRY_PREFIX}.env with production secrets (APP_KEY)."
     if [ "$INCLUDE_BOOTSTRAP_AUTH" -eq 1 ]; then
         echo "It also contains ${ENTRY_PREFIX}storage/app/deploy-auth.json"
         echo "(bootstrap auth hash)."
