@@ -45,3 +45,7 @@ data/
 server/storage/app/deploy-auth.json
 letsmarknow-deploy.zip
 letsmarknow-cpanel-*.zip
+
+# Local secrets auto-written by deploy-cpanel (deploy token).
+# NOTE: root .env is tracked in this repo, so the token goes to .env.local.
+/.env.local

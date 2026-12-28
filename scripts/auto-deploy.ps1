@@ -1,7 +1,9 @@
 # 1-command self-update deploy script (bypasses cPanel login after initial bootstrap).
 # Builds a FLAT zip (app contents at zip root); the endpoint extracts it over
 # the letsmarknow/ folder on cPanel (document root letsmarknow/public).
-# Reads LMN_DEPLOY_TOKEN from .env (gitignored) or $env:LMN_DEPLOY_TOKEN.
+# Reads LMN_DEPLOY_TOKEN from .env.local (gitignored, auto-written by
+# deploy-cpanel on first build), then .env, or $env:LMN_DEPLOY_TOKEN.
+# Root .env is tracked in this repo: never put the token there.
 
 param(
     [string]$BaseUrl = '',
@@ -14,15 +16,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $ZipPath = Join-Path $Root 'letsmarknow-deploy.zip'
-$EnvPath = Join-Path $Root '.env'
+$EnvPaths = @((Join-Path $Root '.env.local'), (Join-Path $Root '.env'))
 
 $dotEnv = @{}
-if (Test-Path $EnvPath) {
+foreach ($EnvPath in $EnvPaths) {
+    if (-not (Test-Path -LiteralPath $EnvPath)) { continue }
     foreach ($rawLine in Get-Content -LiteralPath $EnvPath) {
         $line = $rawLine.Trim()
         if (-not $line -or $line.StartsWith('#') -or -not $line.Contains('=')) { continue }
         $pair = $line.Split('=', 2)
-        $dotEnv[$pair[0].Trim()] = $pair[1].Trim().Trim('"').Trim("'")
+        $key = $pair[0].Trim()
+        if (-not $dotEnv.ContainsKey($key)) {
+            $dotEnv[$key] = $pair[1].Trim().Trim('"').Trim("'")
+        }
     }
 }
 
@@ -36,7 +42,7 @@ if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
     else { $BaseUrl = 'https://letsmarknow.riseup-asia.co' }
 }
 if ([string]::IsNullOrWhiteSpace($Token)) {
-    throw "Missing LMN_DEPLOY_TOKEN in .env or environment."
+    throw "Missing LMN_DEPLOY_TOKEN in .env.local/.env or environment. Run .\deploy-cpanel.ps1 once to auto-generate it."
 }
 
 $endpoint = $BaseUrl.TrimEnd('/') + '/api/v1/system/self-update'

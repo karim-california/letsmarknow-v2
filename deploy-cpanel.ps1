@@ -1,16 +1,22 @@
 # Build a cPanel deploy zip for the LetsMarkNow Laravel + Inertia server.
 #
 # Usage (Windows PowerShell 5.1):
-#   .\deploy-cpanel.ps1                      # composer install --no-dev + npm build + zip
+#   .\deploy-cpanel.ps1                      # FULLY AUTOMATED first deploy: auto-creates
+#                                            # production server\.env (SQLite) and the deploy
+#                                            # token if missing, then build + zip
+#   .\deploy-cpanel.ps1 -AutoEnv             # regenerate automated SQLite server\.env
+#                                            # (old one backed up to server\.env.bak-<date>)
 #   .\deploy-cpanel.ps1 -SkipBuild           # zip only (vendor\ and public\build must exist)
-#   .\deploy-cpanel.ps1 -AllowExampleEnv     # if server\.env is missing, ship .env.example as .env
+#   .\deploy-cpanel.ps1 -AllowExampleEnv     # legacy: ship .env.example as .env (not automated)
 #   .\deploy-cpanel.ps1 -Flat                # server contents at zip root (app/, public/,
 #                                            # vendor/, artisan, version.json, ...), no server/ prefix
 #   .\deploy-cpanel.ps1 -SkipEnv             # no .env in the zip at all (auto-deploy;
 #                                            # the .env already on the server stays untouched)
 #   .\deploy-cpanel.ps1 -IncludeBootstrapAuth
 #                                            # also ship storage/app/deploy-auth.json
-#                                            # (hash only; fails if that file is missing)
+#                                            # (hash only; auto-created if missing).
+#                                            # Plain non-flat builds auto-include it on the
+#                                            # first build only; later builds skip it.
 #   .\deploy-cpanel.ps1 -Output <name-or-path>
 #                                            # zip filename (repo root) or path override
 #
@@ -27,8 +33,8 @@
 # Excluded: node_modules, database\*.sqlite*, storage logs/cache/sessions
 # (plus compiled views, testing and inertia-devtools artifacts), tests, .git,
 # bootstrap\cache\*.php, .phpunit.result.cache, .env.* backups (except
-# .env.example), storage\app\deploy-auth.json (unless
-# -IncludeBootstrapAuth), and the public\storage link (recreate with
+# .env.example), storage\app\deploy-auth.json (unless bootstrap auth is
+# included), and the public\storage link (recreate with
 # "php artisan storage:link" on the server if ever needed).
 # This file must stay pure ASCII (PowerShell 5.1 reads it as ANSI).
 #
@@ -36,6 +42,7 @@
 # slow and unreliable on the thousands of files in vendor\).
 [CmdletBinding()]
 param(
+    [switch]$AutoEnv,
     [switch]$SkipBuild,
     [switch]$AllowExampleEnv,
     [switch]$Flat,
@@ -53,6 +60,9 @@ function Fail([string]$Message) {
 
 if ($SkipEnv -and $AllowExampleEnv) {
     Fail "-SkipEnv and -AllowExampleEnv cannot be combined."
+}
+if ($SkipEnv -and $AutoEnv) {
+    Fail "-SkipEnv and -AutoEnv cannot be combined."
 }
 
 $RepoRoot = $PSScriptRoot
@@ -91,52 +101,206 @@ if (-not (Test-Path -LiteralPath (Join-Path $ServerDir 'package.json'))) {
     Fail "server\package.json not found - is this the letsmarknow-v2 repo root?"
 }
 
-# --- Bootstrap auth (only when explicitly asked) ---------------------------
-# storage\app\deploy-auth.json holds a hash only, never a plain token. It is
-# excluded from every zip unless -IncludeBootstrapAuth is passed.
-if ($IncludeBootstrapAuth -and -not (Test-Path -LiteralPath $DeployAuthPath)) {
-    Fail "-IncludeBootstrapAuth was passed but server\storage\app\deploy-auth.json is missing. Create it first (hash only), or drop the switch."
+# --- Automated first-deploy setup -------------------------------------------
+# Plain ".\deploy-cpanel.ps1" does everything: production server\.env
+# (SQLite, random APP_KEY) and the deploy token are auto-created when
+# missing, so the zip works after extract + document root + open site.
+# No MySQL creation, no manual .env editing, no init-deploy-auth step.
+$EnvPath = Join-Path $ServerDir '.env'
+$EnvExamplePath = Join-Path $ServerDir '.env.example'
+$RootEnvLocalPath = Join-Path $RepoRoot '.env.local'
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Get-EnvValues([string]$Path) {
+    $values = @{}
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($line in (Get-Content -LiteralPath $Path)) {
+            if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
+                $values[$Matches[1]] = $Matches[2].Trim()
+            }
+        }
+    }
+    return $values
+}
+
+function New-RandomBytes([int]$Count) {
+    $bytes = New-Object byte[] $Count
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    return $bytes
+}
+
+function Backup-ServerEnv {
+    if (-not (Test-Path -LiteralPath $EnvPath)) { return }
+    $backup = Join-Path $ServerDir ".env.bak-$DateTag"
+    $n = 2
+    while (Test-Path -LiteralPath $backup) {
+        $backup = Join-Path $ServerDir ".env.bak-$DateTag-$n"
+        $n++
+    }
+    Copy-Item -LiteralPath $EnvPath -Destination $backup
+    Write-Host "==> Backed up existing server\.env to server\$(Split-Path -Leaf $backup) (local only, never in the zip)"
+}
+
+function New-AutomatedEnv {
+    # Persist as server\.env so later builds reuse the same APP_KEY.
+    $appKey = 'base64:' + [System.Convert]::ToBase64String((New-RandomBytes 32))
+    $lines = @(
+        'APP_NAME=LetsMarkNow'
+        'APP_ENV=production'
+        "APP_KEY=$appKey"
+        'APP_DEBUG=false'
+        'APP_URL=https://letsmarknow.riseup-asia.co'
+        ''
+        'APP_LOCALE=en'
+        'APP_FALLBACK_LOCALE=en'
+        'APP_FAKER_LOCALE=en_US'
+        ''
+        '# Pending migrations run automatically on first request (no Terminal step).'
+        'AUTO_MIGRATE=true'
+        ''
+        'APP_MAINTENANCE_DRIVER=file'
+        'BCRYPT_ROUNDS=12'
+        ''
+        'LOG_CHANNEL=stack'
+        'LOG_STACK=single'
+        'LOG_DEPRECATIONS_CHANNEL=null'
+        'LOG_LEVEL=warning'
+        ''
+        '# Automated default: SQLite file inside the app, auto-created on first'
+        '# request. No MySQL database needs to be created by hand.'
+        'DB_CONNECTION=sqlite'
+        '# Optional MySQL override (create database/user in cPanel first):'
+        '# DB_CONNECTION=mysql'
+        '# DB_HOST=127.0.0.1'
+        '# DB_PORT=3306'
+        '# DB_DATABASE=cpaneluser_letsmarknow'
+        '# DB_USERNAME=cpaneluser_letsmarknow'
+        '# DB_PASSWORD='
+        ''
+        'SESSION_DRIVER=file'
+        'SESSION_LIFETIME=120'
+        'SESSION_ENCRYPT=false'
+        'SESSION_PATH=/'
+        'SESSION_DOMAIN=null'
+        ''
+        'BROADCAST_CONNECTION=log'
+        'FILESYSTEM_DISK=local'
+        'QUEUE_CONNECTION=sync'
+        'CACHE_STORE=file'
+        ''
+        'MAIL_MAILER=log'
+        'MAIL_FROM_ADDRESS="hello@example.com"'
+        'MAIL_FROM_NAME="${APP_NAME}"'
+        ''
+        'VITE_APP_NAME="${APP_NAME}"'
+        ''
+        '# Google sign-in (ID token audience). Leave empty to disable; endpoint fails closed.'
+        'GOOGLE_CLIENT_ID='
+        '# Billing provider is not configured yet (checkout returns 503 provider_not_configured).'
+        'BILLING_PROVIDER='
+    )
+    [System.IO.File]::WriteAllText($EnvPath, ($lines -join "`n") + "`n", $Utf8NoBom)
+    Write-Host "==> Auto-generated production server\.env (SQLite, random APP_KEY, APP_URL=https://letsmarknow.riseup-asia.co)"
+    Write-Host "    Saved as server\.env so later builds reuse the same APP_KEY. Never commit it."
+}
+
+function Test-EnvPlaceholder {
+    # Example/placeholder .env: no APP_KEY, localhost/example URL, or
+    # placeholder database name. Such a file can never work in production.
+    if (-not (Test-Path -LiteralPath $EnvPath)) { return $true }
+    $values = Get-EnvValues $EnvPath
+    if ([string]::IsNullOrEmpty($values['APP_KEY'])) { return $true }
+    $url = $values['APP_URL']
+    if ([string]::IsNullOrEmpty($url) -or $url -like '*localhost*' -or $url -like '*example.com*') { return $true }
+    $db = $values['DB_DATABASE']
+    if ($db -like 'cpaneluser_*' -or $db -like 'USER_*' -or $db -like 'your_*' -or $db -like 'placeholder*') { return $true }
+    return $false
+}
+
+function Initialize-DeployAuth {
+    # Same as scripts\init-deploy-auth.ps1, plus saving the token to the
+    # repo-root .env.local (gitignored; root .env is tracked in this repo,
+    # so the token must never go there). Token printed once, here.
+    $token = ([System.BitConverter]::ToString((New-RandomBytes 32))).Replace('-', '').ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($token))
+        $tokenHash = ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+    $dataDir = Split-Path -Parent $DeployAuthPath
+    if (-not (Test-Path -LiteralPath $dataDir)) {
+        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    }
+    $authObj = [ordered]@{
+        token_sha256 = $tokenHash
+        created_at   = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    [System.IO.File]::WriteAllText($DeployAuthPath, ($authObj | ConvertTo-Json) + "`n", $Utf8NoBom)
+    $keptLines = @()
+    if (Test-Path -LiteralPath $RootEnvLocalPath) {
+        $keptLines = @(Get-Content -LiteralPath $RootEnvLocalPath | Where-Object { $_ -notmatch '^\s*LMN_DEPLOY_TOKEN=' })
+    }
+    $keptLines += "LMN_DEPLOY_TOKEN=$token"
+    [System.IO.File]::WriteAllText($RootEnvLocalPath, ($keptLines -join "`n") + "`n", $Utf8NoBom)
+    Write-Host "==> Auto-generated deploy token (first build):"
+    Write-Host "      LMN_DEPLOY_TOKEN=$token"
+    Write-Host "    Saved to repo-root .env.local (gitignored); hash in server\storage\app\deploy-auth.json."
+    Write-Host "    Keep it secret, never commit it. Later deploys: .\scripts\auto-deploy.ps1"
+}
+
+# Bootstrap auth: explicit switch always ships it (auto-creating if missing);
+# plain non-flat builds auto-create + ship it on the first build only.
+# Flat auto-deploy zips never carry it (the endpoint preserves the live one).
+if ((-not (Test-Path -LiteralPath $DeployAuthPath)) -and ($IncludeBootstrapAuth -or -not $Flat)) {
+    Initialize-DeployAuth
+    $IncludeBootstrapAuth = $true
 }
 
 # --- Decide which .env goes into the zip -----------------------------------
-$EnvPath = Join-Path $ServerDir '.env'
-$EnvExamplePath = Join-Path $ServerDir '.env.example'
 $EnvSource = $null
 $EnvIsExample = $false
 if ($SkipEnv) {
     Write-Host "==> -SkipEnv: no .env will be put in the zip (auto-deploy; the .env already on the server stays untouched)"
-} elseif (Test-Path -LiteralPath $EnvPath) {
+} elseif ($AutoEnv) {
+    Backup-ServerEnv
+    New-AutomatedEnv
     $EnvSource = $EnvPath
-} elseif ($AllowExampleEnv) {
+} elseif ($AllowExampleEnv -and -not (Test-Path -LiteralPath $EnvPath)) {
     if (-not (Test-Path -LiteralPath $EnvExamplePath)) {
         Fail "server\.env is missing and server\.env.example does not exist either."
     }
     $EnvSource = $EnvExamplePath
     $EnvIsExample = $true
-    Write-Host "WARNING: server\.env is missing; shipping server\.env.example as ${EntryPrefix}.env (-AllowExampleEnv)." -ForegroundColor Yellow
-    Write-Host "         That file is NOT production-ready: set APP_KEY, APP_URL and the MySQL"
-    Write-Host "         DB_* values in letsmarknow/.env on cPanel, then open the site."
+    Write-Host "WARNING: shipping server\.env.example as ${EntryPrefix}.env (-AllowExampleEnv, legacy)." -ForegroundColor Yellow
+    Write-Host "         Prefer plain .\deploy-cpanel.ps1: it auto-generates a working production .env."
+} elseif (-not (Test-Path -LiteralPath $EnvPath)) {
+    New-AutomatedEnv
+    $EnvSource = $EnvPath
+} elseif (Test-EnvPlaceholder) {
+    Write-Host "==> server\.env is still an example/placeholder; replacing it with an automated production .env"
+    Backup-ServerEnv
+    New-AutomatedEnv
+    $EnvSource = $EnvPath
 } else {
-    Fail "server\.env is missing. Create a production-ready server\.env first (see server\README.md), or re-run with -AllowExampleEnv to ship .env.example as a placeholder."
+    $EnvSource = $EnvPath
 }
 
 # Sanity-warn (never fail) if a real .env does not look production-ready.
 # Only non-secret keys are inspected, and their values are never printed.
 if (-not $SkipEnv -and -not $EnvIsExample) {
-    $envValues = @{}
-    foreach ($line in (Get-Content -LiteralPath $EnvPath)) {
-        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
-            $envValues[$Matches[1]] = $Matches[2].Trim()
-        }
-    }
+    $envValues = Get-EnvValues $EnvPath
     if ($envValues['APP_ENV'] -ne 'production') {
         Write-Host "WARNING: server\.env APP_ENV is not 'production'." -ForegroundColor Yellow
     }
     if ($envValues['APP_DEBUG'] -ne 'false') {
         Write-Host "WARNING: server\.env APP_DEBUG is not 'false'." -ForegroundColor Yellow
     }
-    if ($envValues['DB_CONNECTION'] -ne 'mysql') {
-        Write-Host "WARNING: server\.env DB_CONNECTION is not 'mysql' (cPanel uses MySQL)." -ForegroundColor Yellow
+    if ($envValues['DB_CONNECTION'] -eq 'mysql') {
+        Write-Host "NOTE: server\.env uses MySQL, so that database/user must already exist in cPanel." -ForegroundColor Yellow
+        Write-Host "      For fully automated SQLite instead, re-run with -AutoEnv (old .env is backed up)."
     }
 }
 
@@ -297,8 +461,9 @@ if ($Flat) {
     Write-Host "     (the one that holds public_html), then extract it there."
     Write-Host "     Unzipping creates one folder: letsmarknow/ with everything inside."
     Write-Host "  2. Point the subdomain document root at letsmarknow/public."
-    Write-Host "  3. Open the site once: pending migrations run automatically on"
-    Write-Host "     the first request. No Terminal step needed."
+    Write-Host "  3. Open the site once: the SQLite database file is auto-created"
+    Write-Host "     and migrations run automatically on the first request."
+    Write-Host "     No MySQL creation, no .env editing, no Terminal step."
 }
 Write-Host "  Check https://letsmarknow.riseup-asia.co/ and /api/v1/health"
 Write-Host ""
@@ -314,9 +479,8 @@ if ($SkipEnv -and -not $IncludeBootstrapAuth) {
 } elseif ($EnvIsExample) {
     Write-Host "WARNING: this zip ships .env.example as ${EntryPrefix}.env - a" -ForegroundColor Yellow
     Write-Host "placeholder with no production secrets, and NOT production-ready." -ForegroundColor Yellow
-    Write-Host "Set APP_KEY, APP_URL and the MySQL DB_* values on cPanel before" -ForegroundColor Yellow
-    Write-Host "opening the site. Delete the zip after extracting it; never" -ForegroundColor Yellow
-    Write-Host "commit it to git." -ForegroundColor Yellow
+    Write-Host "Rebuild with plain .\deploy-cpanel.ps1 for an automated .env instead." -ForegroundColor Yellow
+    Write-Host "Delete the zip after extracting it; never commit it to git." -ForegroundColor Yellow
     if ($IncludeBootstrapAuth) {
         Write-Host "It also contains ${EntryPrefix}storage/app/deploy-auth.json" -ForegroundColor Yellow
         Write-Host "(bootstrap auth hash): never share it." -ForegroundColor Yellow
@@ -324,7 +488,7 @@ if ($SkipEnv -and -not $IncludeBootstrapAuth) {
 } else {
     Write-Host "WARNING: DELETE THE ZIP after uploading/extracting it on cPanel, and" -ForegroundColor Yellow
     Write-Host "delete your local copy when you no longer need it. The zip contains" -ForegroundColor Yellow
-    Write-Host "${EntryPrefix}.env with production secrets (APP_KEY, database password)." -ForegroundColor Yellow
+    Write-Host "${EntryPrefix}.env with production secrets (APP_KEY)." -ForegroundColor Yellow
     if ($IncludeBootstrapAuth) {
         Write-Host "It also contains ${EntryPrefix}storage/app/deploy-auth.json" -ForegroundColor Yellow
         Write-Host "(bootstrap auth hash)." -ForegroundColor Yellow
