@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Template Chrome update manifest for enterprise policy installs
+  (ExtensionInstallForcelist). Host this file at
+  https://letsmarknow.riseup-asia.co/extension/updates.xml together with
+  a signed .crx at the codebase URL below, and bump the version on each
+  release. Until both are hosted, policy mode installs nothing.
+  Extension ID is derived from the "key" in public/manifest.json.
+-->
+<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+  <app appid="pnfhjpjocddcolcnlginjoblglphhgpm">
+    <updatecheck codebase="https://letsmarknow.riseup-asia.co/extension/letsmarknow-extension.crx" version="0.1.0" />
+  </app>
+</gupdate>

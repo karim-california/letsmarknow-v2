@@ -30,8 +30,6 @@
   "externally_connectable": {
     "matches": [
       "https://letsmarknow.riseup-asia.co/*",
-      "http://localhost/*",
-      "http://127.0.0.1/*",
       "https://letsmarknow.com/*",
       "https://*.letsmarknow.com/*"
     ]
@@ -40,8 +38,6 @@
     {
       "matches": [
         "https://letsmarknow.riseup-asia.co/*",
-        "http://localhost/*",
-        "http://127.0.0.1/*",
         "https://letsmarknow.com/*",
         "https://*.letsmarknow.com/*"
       ],

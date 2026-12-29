@@ -1,4 +1,5 @@
 import type { BrowserTabSnapshot } from "@/types/lmn";
+import { WEB_URL } from "@/lib/webUrl";
 
 /**
  * Fallback tabs used when running in standalone browser dev mode / preview.
@@ -302,16 +303,16 @@ export async function openExtensionMain(page: string = "app.html"): Promise<void
   return openExtensionTab(page);
 }
 
-const DEFAULT_WEB_ORIGIN = "https://letsmarknow.riseup-asia.co";
+
 
 function webOrigin(): string {
   const isExtension = typeof chrome !== "undefined" && Boolean(chrome?.runtime?.id);
   if (isExtension) {
-    return (import.meta.env.VITE_WEB_URL || DEFAULT_WEB_ORIGIN).replace(/\/+$/, "");
+    return WEB_URL;
   }
   return typeof window !== "undefined" && window.location
     ? window.location.origin
-    : DEFAULT_WEB_ORIGIN;
+    : WEB_URL;
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   saveWorkspaceData,
 } from "../lib/extensionStore";
 import { openWebDashboard } from "../lib/browserApi";
+import { webUrl } from "@/lib/webUrl";
 import { getBrowserBookmarkTree, importBookmarksToWorkspace } from "@/lib/bookmarkImport";
 
 export interface ExtensionSettingsViewProps {
@@ -354,7 +355,7 @@ export function ExtensionSettingsView({
           <Button
             size="sm"
             variant="outline"
-            onClick={() => openWebDashboard("http://localhost:5173/web/account")}
+            onClick={() => openWebDashboard(webUrl("/web/account"))}
             className="h-8 text-xs shrink-0 gap-1.5"
           >
             <ExternalLink className="h-3.5 w-3.5" />

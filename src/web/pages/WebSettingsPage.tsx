@@ -254,7 +254,7 @@ export default function WebSettingsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="rounded-lg border border-border/70 bg-muted/30 p-3 space-y-1">
                 <span className="text-[11px] text-muted-foreground">API Base URL</span>
-                <p className="font-mono text-xs truncate">http://localhost:3000/v1</p>
+                <p className="font-mono text-xs truncate">{api.getBaseUrl()}</p>
               </div>
 
               <div className="rounded-lg border border-border/70 bg-muted/30 p-3 space-y-1">

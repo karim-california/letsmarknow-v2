@@ -25,6 +25,7 @@ import type {
 import { closeTab, getStorage, removeStorage, setStorage } from "./browserApi";
 import { filterSaveableTabs, generateSessionName, tabToSavedItem } from "./tabCapture";
 import { getStoredAuth } from "@/lib/authStore";
+import { isLegacyLocalWebUrl, WEB_URL } from "@/lib/webUrl";
 import {
   createBackendItem,
   saveSessionToBackend,
@@ -44,7 +45,7 @@ export const DEFAULT_EXTENSION_PREFERENCES: ExtensionPreferences = {
   preferredQuickSurface: "popup",
   showSuccessNotification: true,
   theme: "dark",
-  webDashboardUrl: "http://localhost:5173",
+  webDashboardUrl: WEB_URL,
 };
 
 /**
@@ -147,6 +148,11 @@ export async function loadPreferences(): Promise<ExtensionPreferences> {
       merged.defaultOrganizationId = merged.defaultWorkspaceId;
     } else if (merged.defaultOrganizationId && !merged.defaultWorkspaceId) {
       merged.defaultWorkspaceId = merged.defaultOrganizationId;
+    }
+    if (isLegacyLocalWebUrl(merged.webDashboardUrl)) {
+      // Migrate preferences saved by older builds that pointed at a
+      // local dev server; the web dashboard is live now.
+      merged.webDashboardUrl = WEB_URL;
     }
     if (merged.openMainAfterSave !== undefined && merged.openFullTabAfterSave === undefined) {
       merged.openFullTabAfterSave = merged.openMainAfterSave;

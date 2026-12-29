@@ -8,6 +8,7 @@ import type {
   ShareTargetType,
   Space,
 } from "@/types/lmn";
+import { WEB_URL } from "@/lib/webUrl";
 
 export function slugify(text: string): string {
   return text
@@ -36,8 +37,7 @@ export function getShareUrl(targetType: ShareTargetType, slug: string): string {
     origin.startsWith("moz-extension:") ||
     !origin.startsWith("http")
   ) {
-    origin =
-      (import.meta.env?.VITE_WEB_URL as string) || "https://letsmarknow.riseup-asia.co";
+    origin = WEB_URL;
   }
   return `${origin}${getSharePath(targetType, slug)}`;
 }
