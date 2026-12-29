@@ -34,6 +34,18 @@ $UpdateUrl = "https://letsmarknow.riseup-asia.co/extension/updates.xml"
 $InstallDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\extension"
 $ProfileDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\profile"
 $WebAppUrl = "https://letsmarknow.riseup-asia.co/web/app"
+# Start URL is the browser new-tab page: the extension overrides it
+# (chrome_url_overrides.newtab = app.html), so the launcher opens the
+# extension view itself, not the web app. Edge/Brave use their own
+# scheme for the same override.
+function Get-StartUrl {
+    param([string]$Name)
+    switch ($Name) {
+        "edge" { return "edge://newtab" }
+        "brave" { return "brave://newtab" }
+        default { return "chrome://newtab" }
+    }
+}
 
 function Get-BrowserExe {
     param([string]$Name)
@@ -122,9 +134,10 @@ function Write-Policy {
 }
 
 function New-LetsMarkNowShortcuts {
-    param([string]$Exe)
+    param([string]$Exe, [string]$Name)
     if (-not (Test-Path $ProfileDir)) { New-Item -ItemType Directory -Path $ProfileDir -Force | Out-Null }
-    $arguments = "--load-extension=`"$InstallDir`" --user-data-dir=`"$ProfileDir`" $WebAppUrl"
+    $startUrl = Get-StartUrl $Name
+    $arguments = "--load-extension=`"$InstallDir`" --user-data-dir=`"$ProfileDir`" --no-first-run --no-default-browser-check $startUrl"
     $shell = New-Object -ComObject WScript.Shell
     $targets = @(
         (Join-Path ([Environment]::GetFolderPath("Desktop")) "LetsMarkNow.lnk"),
@@ -135,7 +148,7 @@ function New-LetsMarkNowShortcuts {
         $shortcut.TargetPath = $Exe
         $shortcut.Arguments = $arguments
         $shortcut.WorkingDirectory = Split-Path $Exe -Parent
-        $shortcut.Description = "LetsMarkNow extension + web app"
+        $shortcut.Description = "LetsMarkNow extension"
         $shortcut.Save()
         Write-Host "Shortcut created: $linkPath"
     }
@@ -209,7 +222,7 @@ Write-Host ""
 Write-Host "LetsMarkNow extension extracted to:"
 Write-Host "  $InstallDir"
 if ($found.Exe) {
-    $launchArgs = New-LetsMarkNowShortcuts $found.Exe
+    $launchArgs = New-LetsMarkNowShortcuts $found.Exe $found.Name
     Write-Host ""
     Write-Host "Done. LetsMarkNow opens in its own browser window with the"
     Write-Host "extension already loaded - no extension-page clicks needed."

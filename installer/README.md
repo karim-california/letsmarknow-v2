@@ -60,9 +60,12 @@ double-click it (right-click → Open the first time if Gatekeeper asks).
 
 That is all. **No extension-page clicks.** The launcher starts the
 browser with the extension already loaded (`--load-extension`) in a
-dedicated LetsMarkNow browser profile, so it works even if Chrome is
-already running. Sign in once in that window; next time just use the
-LetsMarkNow shortcut/app.
+dedicated LetsMarkNow browser profile and opens the browser new-tab
+page, which the extension overrides — so you land in the extension
+view itself, not the web app. It works even if Chrome is already
+running. Sign in once in that window; next time just use the
+LetsMarkNow shortcut/app. The web app stays available separately at
+<https://letsmarknow.riseup-asia.co/web/app>.
 
 Honest limits, plainly:
 
