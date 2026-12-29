@@ -49,36 +49,33 @@ double-click it (right-click → Open the first time if Gatekeeper asks).
 
 ## What the installer does
 
-1. Downloads `letsmarknow-extension.zip` from the latest GitHub Release
-   (`releases/latest/download/letsmarknow-extension.zip`).
+1. Downloads `letsmarknow-extension.zip` from the latest GitHub Release.
 2. Extracts it to a stable per-user folder:
    - Windows: `%LOCALAPPDATA%\LetsMarkNow\extension`
    - Ubuntu/Linux: `~/.local/share/letsmarknow/extension`
    - macOS: `~/Library/Application Support/LetsMarkNow/extension`
-3. Detects Chrome / Chromium / Edge / Brave, copies the folder path to
-   the clipboard, and opens the browser's extensions page.
+3. Creates a **LetsMarkNow launcher** (Desktop + Start Menu on Windows,
+   app menu + Desktop on Ubuntu, `~/Applications/LetsMarkNow.app` on
+   macOS) and launches it once.
 
-## The honest Chrome limitation
+That is all. **No extension-page clicks.** The launcher starts the
+browser with the extension already loaded (`--load-extension`) in a
+dedicated LetsMarkNow browser profile, so it works even if Chrome is
+already running. Sign in once in that window; next time just use the
+LetsMarkNow shortcut/app.
 
-**Chrome does not allow silent installation of extensions that are not
-on the Chrome Web Store for normal users.** No script can bypass that
-without admin/enterprise policy, and pretending otherwise would be
-dishonest. So the installer automates everything up to the last step,
-and you finish with 3 clicks:
+Honest limits, plainly:
 
-1. Turn on **Developer mode** (top right of the extensions page).
-2. Click **Load unpacked**.
-3. Paste / select the folder path the installer copied
-   (macOS file picker: `Cmd+Shift+G`, paste, Enter).
-
-The only ways to get true one-click/silent install are publishing on
-the Chrome Web Store, or enterprise policy (below).
+- It opens in its own LetsMarkNow profile window, separate from your
+  main Chrome profile. That is what makes zero-click loading reliable.
+- Pinning the extension icon cannot be forced; pin it once if you want.
+- A permanent install inside the main Chrome profile still requires
+  the Chrome Web Store (or managed enterprise policy below).
 
 ## Update
 
-Re-run the same one-liner. It replaces the extension folder with the
-latest release, then click the **reload** icon on the LetsMarkNow card
-in the extensions page (or restart the browser).
+Re-run the same one-liner. It replaces the extension folder and
+relaunches LetsMarkNow with the new version.
 
 ## Options
 
@@ -100,11 +97,18 @@ writes an `ExtensionInstallForcelist` policy for extension ID
 
 Read this before using it:
 
-- It needs admin rights and a **hosted update manifest plus a signed
-  `.crx`** at that URL. Neither is hosted yet, so policy mode will not
-  install anything until they are.
-- On unmanaged consumer Chrome the policy may be ignored entirely.
-- It is meant for managed fleets, not normal users.
+- The user only clicks OK: Windows shows the UAC prompt, Linux/macOS
+  ask for the sudo password. Everything else is automatic.
+- It needs a **hosted update manifest plus a signed `.crx`** at that
+  URL. The manifest template is in `server/public/extension/updates.xml`;
+  create the `.crx` with `installer/pack-crx.sh` / `pack-crx.ps1`
+  (private key stays outside the repo) and upload it next to the
+  manifest. Until the `.crx` is hosted, policy mode installs nothing.
+- Force-install from a non-store URL generally requires a managed
+  device / Chrome Browser Cloud Management. On unmanaged consumer
+  Chrome the policy may be ignored entirely.
+- For normal users, the launcher above is the working automation.
+  The permanent fix is publishing on the Chrome Web Store.
 
 ## Build from source (fallback)
 
@@ -117,9 +121,8 @@ npm ci
 npm run build:extension
 ```
 
-Then load the `dist/extension` folder as unpacked (Developer mode →
-Load unpacked), or pass a zip of it to the installer with `--zip` /
-`-ZipPath`.
+Then zip it and pass it to the installer with `--zip` / `-ZipPath`,
+which creates the launcher as usual.
 
 ## Releasing
 

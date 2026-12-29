@@ -1,14 +1,12 @@
 # LetsMarkNow extension installer for Windows (PowerShell 5.1+).
 #
 # Downloads the latest extension zip from GitHub Releases, extracts it to
-# %LOCALAPPDATA%\LetsMarkNow\extension, copies that folder path to the
-# clipboard, and opens the browser extensions page.
-#
-# Chrome does not allow silent installation of extensions that are not on
-# the Chrome Web Store for normal users, so the last step is 3 clicks:
-#   1. Turn on "Developer mode" (top right)
-#   2. Click "Load unpacked"
-#   3. Paste / select the folder path this script copied
+# %LOCALAPPDATA%\LetsMarkNow\extension, creates LetsMarkNow shortcuts
+# (Desktop + Start Menu) that start the browser with the extension
+# loaded, and launches it once. No extension-page clicks: the shortcut
+# uses --load-extension with a dedicated LetsMarkNow browser profile, so
+# it works even if Chrome is already running. Sign in once in that
+# window. Pinning the extension icon cannot be forced.
 #
 # Usage:
 #   irm https://raw.githubusercontent.com/karim-california/letsmarknow-v2/main/installer/install-windows.ps1 | iex
@@ -34,6 +32,8 @@ $DownloadUrl = "https://github.com/$Repo/releases/latest/download/$Asset"
 $ExtensionId = "pnfhjpjocddcolcnlginjoblglphhgpm"
 $UpdateUrl = "https://letsmarknow.riseup-asia.co/extension/updates.xml"
 $InstallDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\extension"
+$ProfileDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\profile"
+$WebAppUrl = "https://letsmarknow.riseup-asia.co/web/app"
 
 function Get-BrowserExe {
     param([string]$Name)
@@ -108,7 +108,10 @@ function Write-Policy {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw "-Policy needs an admin PowerShell (right-click, Run as administrator)."
+        Write-Host "Admin permission needed for policy mode. Click Yes on the Windows prompt..."
+        $args = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Policy -Browser $Name"
+        Start-Process -FilePath "powershell.exe" -ArgumentList $args -Verb RunAs -Wait
+        return
     }
     Write-Host "Writing enterprise policy to $key ..."
     if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
@@ -116,6 +119,27 @@ function Write-Policy {
     Write-Host "Policy written. It only takes effect if $UpdateUrl hosts a valid"
     Write-Host "update manifest + .crx, and unmanaged consumer Chrome may ignore it."
     Write-Host "Restart the browser and check chrome://policy."
+}
+
+function New-LetsMarkNowShortcuts {
+    param([string]$Exe)
+    if (-not (Test-Path $ProfileDir)) { New-Item -ItemType Directory -Path $ProfileDir -Force | Out-Null }
+    $arguments = "--load-extension=`"$InstallDir`" --user-data-dir=`"$ProfileDir`" $WebAppUrl"
+    $shell = New-Object -ComObject WScript.Shell
+    $targets = @(
+        (Join-Path ([Environment]::GetFolderPath("Desktop")) "LetsMarkNow.lnk"),
+        (Join-Path ([Environment]::GetFolderPath("Programs")) "LetsMarkNow.lnk")
+    )
+    foreach ($linkPath in $targets) {
+        $shortcut = $shell.CreateShortcut($linkPath)
+        $shortcut.TargetPath = $Exe
+        $shortcut.Arguments = $arguments
+        $shortcut.WorkingDirectory = Split-Path $Exe -Parent
+        $shortcut.Description = "LetsMarkNow extension + web app"
+        $shortcut.Save()
+        Write-Host "Shortcut created: $linkPath"
+    }
+    return $arguments
 }
 
 $found = Find-Browser
@@ -184,22 +208,19 @@ try {
 Write-Host ""
 Write-Host "LetsMarkNow extension extracted to:"
 Write-Host "  $InstallDir"
-try {
-    Set-Clipboard -Value $InstallDir
-    Write-Host "Folder path copied to clipboard."
-} catch {
-    Write-Host "(Could not copy to clipboard; copy the path above manually.)"
-}
-Write-Host ""
-Write-Host "Chrome blocks silent install of non-Web-Store extensions, so finish with 3 clicks:"
-Write-Host "  1. Turn on Developer mode (top right of the extensions page)"
-Write-Host "  2. Click Load unpacked"
-Write-Host "  3. Paste / select: $InstallDir"
-Write-Host "Already installed before? Click the reload icon on the LetsMarkNow card instead."
-Write-Host "Web app: https://letsmarknow.riseup-asia.co/web/app"
-
-if (-not $NoOpen -and $found.Exe) {
-    $url = Get-ExtensionsUrl $found.Name
-    Write-Host "Opening $url ..."
-    Start-Process -FilePath $found.Exe -ArgumentList $url
+if ($found.Exe) {
+    $launchArgs = New-LetsMarkNowShortcuts $found.Exe
+    Write-Host ""
+    Write-Host "Done. LetsMarkNow opens in its own browser window with the"
+    Write-Host "extension already loaded - no extension-page clicks needed."
+    Write-Host "Sign in once in that window. Next time, use the LetsMarkNow"
+    Write-Host "shortcut on your Desktop or Start Menu."
+    Write-Host "Web app: $WebAppUrl"
+    if (-not $NoOpen) {
+        Write-Host "Launching LetsMarkNow..."
+        Start-Process -FilePath $found.Exe -ArgumentList $launchArgs
+    }
+} else {
+    Write-Host "No browser found; install Chrome/Chromium/Edge/Brave, then re-run."
+    Write-Host "Manual fallback: load $InstallDir as unpacked in the extensions page."
 }

@@ -2,15 +2,12 @@
 # LetsMarkNow extension installer for macOS.
 #
 # Downloads the latest extension zip from GitHub Releases, extracts it to
-# ~/Library/Application Support/LetsMarkNow/extension, copies that folder
-# path to the clipboard, and opens the browser extensions page.
-#
-# Chrome does not allow silent installation of extensions that are not on
-# the Chrome Web Store for normal users, so the last step is 3 clicks:
-#   1. Turn on "Developer mode" (top right)
-#   2. Click "Load unpacked"
-#   3. Paste / select the folder path this script copied
-#      (in the file picker press Cmd+Shift+G, paste the path, Enter)
+# ~/Library/Application Support/LetsMarkNow/extension, creates a
+# LetsMarkNow.app launcher in ~/Applications that starts the browser with
+# the extension loaded, and launches it once. No extension-page clicks:
+# the launcher uses --load-extension with a dedicated LetsMarkNow browser
+# profile, so it works even if Chrome is already running. Sign in once
+# in that window. Pinning the icon cannot be forced.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/karim-california/letsmarknow-v2/main/installer/install-macos.sh | bash
@@ -28,6 +25,8 @@ DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
 EXTENSION_ID="pnfhjpjocddcolcnlginjoblglphhgpm"
 UPDATE_URL="https://letsmarknow.riseup-asia.co/extension/updates.xml"
 INSTALL_DIR="${HOME}/Library/Application Support/LetsMarkNow/extension"
+PROFILE_DIR="${HOME}/Library/Application Support/LetsMarkNow/profile"
+WEB_APP_URL="https://letsmarknow.riseup-asia.co/web/app"
 BROWSER=""
 ZIP_FILE=""
 OPEN_BROWSER=1
@@ -104,6 +103,32 @@ write_policy() {
   say "Restart the browser and check chrome://policy."
 }
 
+create_launcher() {
+  local app="$1"
+  local app_dir="${HOME}/Applications/LetsMarkNow.app"
+  mkdir -p "${app_dir}/Contents/MacOS" "$PROFILE_DIR"
+  cat > "${app_dir}/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>LetsMarkNow</string>
+  <key>CFBundleDisplayName</key><string>LetsMarkNow</string>
+  <key>CFBundleIdentifier</key><string>co.riseup-asia.letsmarknow.launcher</string>
+  <key>CFBundleVersion</key><string>1.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>LetsMarkNow</string>
+</dict>
+</plist>
+EOF
+  cat > "${app_dir}/Contents/MacOS/LetsMarkNow" <<EOF
+#!/bin/bash
+exec open -na "${app}" --args --load-extension="${INSTALL_DIR}" --user-data-dir="${PROFILE_DIR}" "${WEB_APP_URL}"
+EOF
+  chmod +x "${app_dir}/Contents/MacOS/LetsMarkNow"
+  say "Launcher created: ~/Applications/LetsMarkNow.app"
+}
+
 main() {
   local browser
   browser="$(detect_browser)"
@@ -158,22 +183,21 @@ main() {
   say ""
   say "LetsMarkNow extension extracted to:"
   say "  ${INSTALL_DIR}"
-  if printf '%s' "$INSTALL_DIR" | pbcopy 2>/dev/null; then
-    say "Folder path copied to clipboard."
-  fi
-  say ""
-  say "Chrome blocks silent install of non-Web-Store extensions, so finish with 3 clicks:"
-  say "  1. Turn on Developer mode (top right of the extensions page)"
-  say "  2. Click Load unpacked"
-  say "  3. Press Cmd+Shift+G, paste the copied path, Enter, then Open"
-  say "Already installed before? Click the reload icon on the LetsMarkNow card instead."
-  say "Web app: https://letsmarknow.riseup-asia.co/web/app"
-
-  if [ "$OPEN_BROWSER" -eq 1 ] && [ -n "$browser" ]; then
-    local url
-    url="$(extensions_url "$browser")"
-    say "Opening ${url} ..."
-    open -a "$(app_name "$browser")" "$url" || true
+  if [ -n "$browser" ]; then
+    create_launcher "$(app_name "$browser")"
+    say ""
+    say "Done. LetsMarkNow opens in its own browser window with the"
+    say "extension already loaded - no extension-page clicks needed."
+    say "Sign in once in that window. Next time, open LetsMarkNow.app"
+    say "from ~/Applications (drag it to the Dock if you like)."
+    say "Web app: ${WEB_APP_URL}"
+    if [ "$OPEN_BROWSER" -eq 1 ]; then
+      say "Launching LetsMarkNow..."
+      open "${HOME}/Applications/LetsMarkNow.app" || true
+    fi
+  else
+    say "No browser found; install Chrome/Chromium/Edge/Brave, then re-run."
+    say "Manual fallback: load ${INSTALL_DIR} as unpacked in the extensions page."
   fi
 }
 
