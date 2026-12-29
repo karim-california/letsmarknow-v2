@@ -26,6 +26,11 @@ UPDATE_URL="https://letsmarknow.riseup-asia.co/extension/updates.xml"
 INSTALL_DIR="${HOME}/.local/share/letsmarknow/extension"
 PROFILE_DIR="${HOME}/.local/share/letsmarknow/profile"
 WEB_APP_URL="https://letsmarknow.riseup-asia.co/web/app"
+# Start URL is the browser new-tab page: the extension overrides it
+# (chrome_url_overrides.newtab = app.html), so the launcher opens the
+# extension view itself, not the web app. Edge/Brave use their own
+# scheme for the same override.
+START_URL="chrome://newtab"
 BROWSER=""
 ZIP_FILE=""
 OPEN_BROWSER=1
@@ -67,6 +72,14 @@ browser_cmd() {
     chromium) command -v chromium || command -v chromium-browser || true ;;
     edge) command -v microsoft-edge || command -v microsoft-edge-stable || true ;;
     brave) command -v brave-browser || command -v brave || true ;;
+  esac
+}
+
+start_url() {
+  case "$1" in
+    edge) echo "edge://newtab" ;;
+    brave) echo "brave://newtab" ;;
+    *) echo "chrome://newtab" ;;
   esac
 }
 
@@ -132,8 +145,8 @@ create_launcher() {
 [Desktop Entry]
 Type=Application
 Name=LetsMarkNow
-Comment=LetsMarkNow extension + web app
-Exec=${cmd} --load-extension=${INSTALL_DIR} --user-data-dir=${PROFILE_DIR} ${WEB_APP_URL}
+Comment=LetsMarkNow extension
+Exec=${cmd} --load-extension=${INSTALL_DIR} --user-data-dir=${PROFILE_DIR} --no-first-run --no-default-browser-check ${START_URL}
 Terminal=false
 Categories=Network;WebBrowser;
 StartupNotify=true
@@ -150,12 +163,13 @@ launch_now() {
   local cmd="$1"
   mkdir -p "$PROFILE_DIR"
   say "Launching LetsMarkNow with the extension loaded..."
-  nohup "$cmd" --load-extension="$INSTALL_DIR" --user-data-dir="$PROFILE_DIR" "$WEB_APP_URL" >/dev/null 2>&1 &
+  nohup "$cmd" --load-extension="$INSTALL_DIR" --user-data-dir="$PROFILE_DIR" --no-first-run --no-default-browser-check "$START_URL" >/dev/null 2>&1 &
 }
 
 main() {
   local browser
   browser="$(detect_browser)"
+  START_URL="$(start_url "$browser")"
   if [ -z "$browser" ]; then
     say "No Chrome/Chromium/Edge/Brave found in PATH. Install one first, or pass --browser."
   else

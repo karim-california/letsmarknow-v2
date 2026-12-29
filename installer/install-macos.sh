@@ -27,6 +27,11 @@ UPDATE_URL="https://letsmarknow.riseup-asia.co/extension/updates.xml"
 INSTALL_DIR="${HOME}/Library/Application Support/LetsMarkNow/extension"
 PROFILE_DIR="${HOME}/Library/Application Support/LetsMarkNow/profile"
 WEB_APP_URL="https://letsmarknow.riseup-asia.co/web/app"
+# Start URL is the browser new-tab page: the extension overrides it
+# (chrome_url_overrides.newtab = app.html), so the launcher opens the
+# extension view itself, not the web app. Edge/Brave use their own
+# scheme for the same override.
+START_URL="chrome://newtab"
 BROWSER=""
 ZIP_FILE=""
 OPEN_BROWSER=1
@@ -63,6 +68,14 @@ detect_browser() {
     fi
   done
   echo ""
+}
+
+start_url() {
+  case "$1" in
+    edge) echo "edge://newtab" ;;
+    brave) echo "brave://newtab" ;;
+    *) echo "chrome://newtab" ;;
+  esac
 }
 
 extensions_url() {
@@ -123,7 +136,7 @@ create_launcher() {
 EOF
   cat > "${app_dir}/Contents/MacOS/LetsMarkNow" <<EOF
 #!/bin/bash
-exec open -na "${app}" --args --load-extension="${INSTALL_DIR}" --user-data-dir="${PROFILE_DIR}" "${WEB_APP_URL}"
+exec open -na "${app}" --args --load-extension="${INSTALL_DIR}" --user-data-dir="${PROFILE_DIR}" --no-first-run --no-default-browser-check "${START_URL}"
 EOF
   chmod +x "${app_dir}/Contents/MacOS/LetsMarkNow"
   say "Launcher created: ~/Applications/LetsMarkNow.app"
@@ -132,6 +145,7 @@ EOF
 main() {
   local browser
   browser="$(detect_browser)"
+  START_URL="$(start_url "$browser")"
   if [ -z "$browser" ]; then
     say "No Chrome/Chromium/Edge/Brave found in /Applications. Install one first, or pass --browser."
   else
