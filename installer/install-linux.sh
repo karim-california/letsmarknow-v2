@@ -2,14 +2,12 @@
 # LetsMarkNow extension installer for Ubuntu / Linux.
 #
 # Downloads the latest extension zip from GitHub Releases, extracts it to
-# ~/.local/share/letsmarknow/extension, copies that folder path to the
-# clipboard, and opens the browser extensions page.
-#
-# Chrome does not allow silent installation of extensions that are not on
-# the Chrome Web Store for normal users, so the last step is 3 clicks:
-#   1. Turn on "Developer mode" (top right)
-#   2. Click "Load unpacked"
-#   3. Paste / select the folder path this script copied
+# ~/.local/share/letsmarknow/extension, creates a "LetsMarkNow" launcher
+# (app menu + Desktop) that starts the browser with the extension loaded,
+# and launches it once. No extension-page clicks: the launcher uses
+# --load-extension with a dedicated LetsMarkNow browser profile, so it
+# works even if Chrome is already running. Sign in once in that window.
+# Pinning the extension icon cannot be forced; pin it once if you want.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/karim-california/letsmarknow-v2/main/installer/install-linux.sh | bash
@@ -26,6 +24,8 @@ DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
 EXTENSION_ID="pnfhjpjocddcolcnlginjoblglphhgpm"
 UPDATE_URL="https://letsmarknow.riseup-asia.co/extension/updates.xml"
 INSTALL_DIR="${HOME}/.local/share/letsmarknow/extension"
+PROFILE_DIR="${HOME}/.local/share/letsmarknow/profile"
+WEB_APP_URL="https://letsmarknow.riseup-asia.co/web/app"
 BROWSER=""
 ZIP_FILE=""
 OPEN_BROWSER=1
@@ -123,6 +123,36 @@ write_policy() {
   say "Restart the browser and check chrome://policy."
 }
 
+create_launcher() {
+  local cmd="$1"
+  local apps_dir="${HOME}/.local/share/applications"
+  mkdir -p "$apps_dir" "$PROFILE_DIR"
+  local desktop_file="${apps_dir}/letsmarknow.desktop"
+  cat > "$desktop_file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=LetsMarkNow
+Comment=LetsMarkNow extension + web app
+Exec=${cmd} --load-extension=${INSTALL_DIR} --user-data-dir=${PROFILE_DIR} ${WEB_APP_URL}
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true
+EOF
+  chmod +x "$desktop_file"
+  if [ -d "${HOME}/Desktop" ]; then
+    cp "$desktop_file" "${HOME}/Desktop/LetsMarkNow.desktop"
+    chmod +x "${HOME}/Desktop/LetsMarkNow.desktop"
+  fi
+  say "Launcher created: LetsMarkNow (app menu + Desktop if present)"
+}
+
+launch_now() {
+  local cmd="$1"
+  mkdir -p "$PROFILE_DIR"
+  say "Launching LetsMarkNow with the extension loaded..."
+  nohup "$cmd" --load-extension="$INSTALL_DIR" --user-data-dir="$PROFILE_DIR" "$WEB_APP_URL" >/dev/null 2>&1 &
+}
+
 main() {
   local browser
   browser="$(detect_browser)"
@@ -185,25 +215,26 @@ main() {
   say ""
   say "LetsMarkNow extension extracted to:"
   say "  ${INSTALL_DIR}"
-  if copy_clipboard "$INSTALL_DIR"; then
-    say "Folder path copied to clipboard."
-  fi
-  say ""
-  say "Chrome blocks silent install of non-Web-Store extensions, so finish with 3 clicks:"
-  say "  1. Turn on Developer mode (top right of the extensions page)"
-  say "  2. Click Load unpacked"
-  say "  3. Paste / select: ${INSTALL_DIR}"
-  say "Already installed before? Click the reload icon on the LetsMarkNow card instead."
-  say "Web app: https://letsmarknow.riseup-asia.co/web/app"
-
-  if [ "$OPEN_BROWSER" -eq 1 ] && [ -n "$browser" ]; then
-    local cmd url
+  if [ -n "$browser" ]; then
+    local cmd
     cmd="$(browser_cmd "$browser")"
-    url="$(extensions_url "$browser")"
     if [ -n "$cmd" ]; then
-      say "Opening ${url} ..."
-      nohup "$cmd" "$url" >/dev/null 2>&1 &
+      create_launcher "$cmd"
+      say ""
+      say "Done. LetsMarkNow opens in its own browser window with the"
+      say "extension already loaded - no extension-page clicks needed."
+      say "Sign in once in that window. Next time, use the LetsMarkNow"
+      say "launcher in your app menu / Desktop."
+      say "Web app: ${WEB_APP_URL}"
+      if [ "$OPEN_BROWSER" -eq 1 ]; then
+        launch_now "$cmd"
+      fi
+    else
+      say "Browser command not found; manual fallback: load ${INSTALL_DIR} as unpacked."
     fi
+  else
+    say "No browser found; install Chrome/Chromium/Edge/Brave, then re-run."
+    say "Manual fallback: load ${INSTALL_DIR} as unpacked in the extensions page."
   fi
 }
 
