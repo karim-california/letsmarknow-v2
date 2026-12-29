@@ -42,6 +42,7 @@ import type {
 } from "@/types/lmn";
 import { openWebAccount } from "../lib/browserApi";
 import { slugify } from "@/lib/shareLinks";
+import { resolveLinkOrigin } from "@/lib/webUrl";
 
 export interface WorkspaceSettingsViewProps {
   data: AppData;
@@ -199,7 +200,7 @@ export function WorkspaceSettingsView({
   };
 
   const handleCopyInviteLink = (token: string, inviteId: string) => {
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
+    const origin = resolveLinkOrigin();
     const inviteUrl = `${origin}/web/invite/${token}`;
     navigator.clipboard?.writeText(inviteUrl).catch(() => {});
     setCopiedInviteId(inviteId);
@@ -245,7 +246,7 @@ export function WorkspaceSettingsView({
   };
 
   const handleCopyWorkspacePublicUrl = () => {
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
+    const origin = resolveLinkOrigin();
     const slug = existingShare?.publicSlug || slugify(activeOrg.name);
     const url = `${origin}/web/share/${slug}`;
     navigator.clipboard?.writeText(url).catch(() => {});
@@ -817,7 +818,7 @@ export function WorkspaceSettingsView({
                 <div className="flex items-center gap-2">
                   <Input
                     readOnly
-                    value={`${typeof window !== "undefined" ? window.location.origin : "http://localhost:5173"}/web/share/${existingShare?.publicSlug || slugify(activeOrg.name)}`}
+                    value={`${resolveLinkOrigin()}/web/share/${existingShare?.publicSlug || slugify(activeOrg.name)}`}
                     className="h-8 text-xs font-mono bg-background"
                   />
                   <Button

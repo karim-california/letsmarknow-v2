@@ -210,8 +210,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 const EXTERNAL_MESSAGE_ORIGINS = [
   "https://letsmarknow.riseup-asia.co",
   "https://letsmarknow.com",
-  "http://localhost",
-  "http://127.0.0.1",
 ];
 
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessageExternal) {
