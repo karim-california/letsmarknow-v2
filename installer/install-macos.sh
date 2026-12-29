@@ -5,8 +5,9 @@
 # ~/Library/Application Support/LetsMarkNow/extension, creates a
 # LetsMarkNow.app launcher in ~/Applications that starts the browser with
 # the extension loaded, and launches it once. No extension-page clicks:
-# the launcher uses --load-extension with a dedicated LetsMarkNow browser
-# profile, so it works even if Chrome is already running. Sign in once
+# the launcher uses --load-extension (plus the Chrome 137+ restore flag
+# below) with a dedicated LetsMarkNow browser profile, so it works even
+# if Chrome is already running. Sign in once
 # in that window. Pinning the icon cannot be forced.
 #
 # Usage:
@@ -27,6 +28,11 @@ UPDATE_URL="https://letsmarknow.riseup-asia.co/extension/updates.xml"
 INSTALL_DIR="${HOME}/Library/Application Support/LetsMarkNow/extension"
 PROFILE_DIR="${HOME}/Library/Application Support/LetsMarkNow/profile"
 WEB_APP_URL="https://letsmarknow.riseup-asia.co/web/app"
+LOG_FILE="${HOME}/Library/Application Support/LetsMarkNow/launch.log"
+# Chrome 137+ removed the --load-extension command-line switch from
+# branded Chrome; this flag restores it. Harmless on older Chrome and
+# on Chromium/Edge/Brave builds that never removed it.
+LOAD_EXTENSION_FLAG="--disable-features=DisableLoadExtensionCommandLineSwitch"
 # Start URL is the browser new-tab page: the extension overrides it
 # (chrome_url_overrides.newtab = app.html), so the launcher opens the
 # extension view itself, not the web app. Edge/Brave use their own
@@ -116,6 +122,31 @@ write_policy() {
   say "Restart the browser and check chrome://policy."
 }
 
+write_launch_log() {
+  local browser="$1" app version plist
+  app="$(app_name "$browser")"
+  version="unknown"
+  for plist in "/Applications/${app}.app/Contents/Info.plist" \
+               "${HOME}/Applications/${app}.app/Contents/Info.plist"; do
+    if [ -f "$plist" ]; then
+      version="$(defaults read "${plist%.plist}" CFBundleShortVersionString 2>/dev/null || echo unknown)"
+      break
+    fi
+  done
+  mkdir -p "$(dirname "$LOG_FILE")"
+  {
+    printf 'LetsMarkNow launch log\n'
+    printf 'Date: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf 'Browser: %s\n' "$app"
+    printf 'Browser version: %s\n' "$version"
+    printf 'Extension folder: %s\n' "$INSTALL_DIR"
+    printf 'Profile folder: %s\n' "$PROFILE_DIR"
+    printf 'Launch command: open -na "%s" --args %s --load-extension="%s" --user-data-dir="%s" --no-first-run --no-default-browser-check "%s"\n' \
+      "$app" "$LOAD_EXTENSION_FLAG" "$INSTALL_DIR" "$PROFILE_DIR" "$START_URL"
+  } > "$LOG_FILE"
+  say "Browser version: ${version}"
+}
+
 create_launcher() {
   local app="$1"
   local app_dir="${HOME}/Applications/LetsMarkNow.app"
@@ -136,7 +167,7 @@ create_launcher() {
 EOF
   cat > "${app_dir}/Contents/MacOS/LetsMarkNow" <<EOF
 #!/bin/bash
-exec open -na "${app}" --args --load-extension="${INSTALL_DIR}" --user-data-dir="${PROFILE_DIR}" --no-first-run --no-default-browser-check "${START_URL}"
+exec open -na "${app}" --args ${LOAD_EXTENSION_FLAG} --load-extension="${INSTALL_DIR}" --user-data-dir="${PROFILE_DIR}" --no-first-run --no-default-browser-check "${START_URL}"
 EOF
   chmod +x "${app_dir}/Contents/MacOS/LetsMarkNow"
   say "Launcher created: ~/Applications/LetsMarkNow.app"
@@ -199,12 +230,15 @@ main() {
   say "  ${INSTALL_DIR}"
   if [ -n "$browser" ]; then
     create_launcher "$(app_name "$browser")"
+    write_launch_log "$browser"
     say ""
     say "Done. LetsMarkNow opens in its own browser window with the"
     say "extension already loaded - no extension-page clicks needed."
     say "Sign in once in that window. Next time, open LetsMarkNow.app"
     say "from ~/Applications (drag it to the Dock if you like)."
     say "Web app: ${WEB_APP_URL}"
+    say "If the extension does not appear, send us this log file:"
+    say "  ${LOG_FILE}"
     if [ "$OPEN_BROWSER" -eq 1 ]; then
       say "Launching LetsMarkNow..."
       open "${HOME}/Applications/LetsMarkNow.app" || true

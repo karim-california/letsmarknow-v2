@@ -4,7 +4,8 @@
 # %LOCALAPPDATA%\LetsMarkNow\extension, creates LetsMarkNow shortcuts
 # (Desktop + Start Menu) that start the browser with the extension
 # loaded, and launches it once. No extension-page clicks: the shortcut
-# uses --load-extension with a dedicated LetsMarkNow browser profile, so
+# uses --load-extension (plus the Chrome 137+ restore flag below) with a
+# dedicated LetsMarkNow browser profile, so
 # it works even if Chrome is already running. Sign in once in that
 # window. Pinning the extension icon cannot be forced.
 #
@@ -34,6 +35,11 @@ $UpdateUrl = "https://letsmarknow.riseup-asia.co/extension/updates.xml"
 $InstallDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\extension"
 $ProfileDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\profile"
 $WebAppUrl = "https://letsmarknow.riseup-asia.co/web/app"
+$LogFile = Join-Path $env:LOCALAPPDATA "LetsMarkNow\launch.log"
+# Chrome 137+ removed the --load-extension command-line switch from
+# branded Chrome; this flag restores it. Harmless on older Chrome and
+# on Chromium/Edge/Brave builds that never removed it.
+$LoadExtensionFlag = "--disable-features=DisableLoadExtensionCommandLineSwitch"
 # Start URL is the browser new-tab page: the extension overrides it
 # (chrome_url_overrides.newtab = app.html), so the launcher opens the
 # extension view itself, not the web app. Edge/Brave use their own
@@ -137,7 +143,7 @@ function New-LetsMarkNowShortcuts {
     param([string]$Exe, [string]$Name)
     if (-not (Test-Path $ProfileDir)) { New-Item -ItemType Directory -Path $ProfileDir -Force | Out-Null }
     $startUrl = Get-StartUrl $Name
-    $arguments = "--load-extension=`"$InstallDir`" --user-data-dir=`"$ProfileDir`" --no-first-run --no-default-browser-check $startUrl"
+    $arguments = "$LoadExtensionFlag --load-extension=`"$InstallDir`" --user-data-dir=`"$ProfileDir`" --no-first-run --no-default-browser-check $startUrl"
     $shell = New-Object -ComObject WScript.Shell
     $targets = @(
         (Join-Path ([Environment]::GetFolderPath("Desktop")) "LetsMarkNow.lnk"),
@@ -153,6 +159,29 @@ function New-LetsMarkNowShortcuts {
         Write-Host "Shortcut created: $linkPath"
     }
     return $arguments
+}
+
+function Write-LaunchLog {
+    param([string]$Exe, [string]$Name, [string]$Arguments)
+    $version = "unknown"
+    try {
+        $v = (Get-Item $Exe).VersionInfo.ProductVersion
+        if ($v) { $version = $v }
+    } catch { }
+    $lines = @(
+        "LetsMarkNow launch log",
+        "Date: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
+        "Browser: $Name",
+        "Browser exe: $Exe",
+        "Browser version: $version",
+        "Extension folder: $InstallDir",
+        "Profile folder: $ProfileDir",
+        "Launch command: `"$Exe`" $Arguments"
+    )
+    $logDir = Split-Path $LogFile -Parent
+    if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    Set-Content -Path $LogFile -Value $lines -Encoding ASCII
+    return $version
 }
 
 $found = Find-Browser
@@ -223,12 +252,16 @@ Write-Host "LetsMarkNow extension extracted to:"
 Write-Host "  $InstallDir"
 if ($found.Exe) {
     $launchArgs = New-LetsMarkNowShortcuts $found.Exe $found.Name
+    $browserVersion = Write-LaunchLog $found.Exe $found.Name $launchArgs
+    Write-Host "Browser version: $browserVersion"
     Write-Host ""
     Write-Host "Done. LetsMarkNow opens in its own browser window with the"
     Write-Host "extension already loaded - no extension-page clicks needed."
     Write-Host "Sign in once in that window. Next time, use the LetsMarkNow"
     Write-Host "shortcut on your Desktop or Start Menu."
     Write-Host "Web app: $WebAppUrl"
+    Write-Host "If the extension does not appear, send us this log file:"
+    Write-Host "  $LogFile"
     if (-not $NoOpen) {
         Write-Host "Launching LetsMarkNow..."
         Start-Process -FilePath $found.Exe -ArgumentList $launchArgs
