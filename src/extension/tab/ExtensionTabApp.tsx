@@ -171,14 +171,25 @@ import { ActivityRecorderRoot } from "@/components/recorder/ActivityRecorderRoot
 import { RecorderLauncherButton } from "@/components/recorder/RecorderLauncherButton";
 import { spaceToMarkdown, copyMarkdownToClipboard } from "@/lib/markdownExport";
 
-export function ExtensionTabApp() {
+export function ExtensionTabApp({ surface = "extension" }: { surface?: "extension" | "web" } = {}) {
+  // Same dashboard UI on both surfaces. On the web (/web/app) there are no
+  // Chrome tabs to capture, so tab/session features are hidden, not broken.
+  const isWeb = surface === "web";
   const [data, setData] = useState<AppData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Navigation
   const [activePage, setActivePage] = useState<ExtensionTabRoute>(() => {
     if (typeof window !== "undefined") {
-      return parseExtensionTabRoute(window.location.search);
+      const route = parseExtensionTabRoute(window.location.search);
+      if (isWeb) {
+        if (route === "open-tabs") return "dashboard";
+        // Legacy web sub-view links: /web/app?view=trash|settings
+        const view = new URLSearchParams(window.location.search).get("view");
+        if (view === "trash") return "trash";
+        if (view === "settings") return "settings";
+      }
+      return route;
     }
     return "dashboard";
   });
@@ -329,7 +340,7 @@ export function ExtensionTabApp() {
       try {
         const [wsData, tabs, prefs, storedViewMode] = await Promise.all([
           loadWorkspaceData(),
-          getCurrentWindowTabs(),
+          isWeb ? Promise.resolve([] as BrowserTabSnapshot[]) : getCurrentWindowTabs(),
           loadPreferences(),
           loadSelectedViewMode(),
         ]);
@@ -372,6 +383,7 @@ export function ExtensionTabApp() {
 
   // Refresh tabs periodically or on request
   const refreshTabs = async () => {
+    if (isWeb) return;
     const tabs = await getCurrentWindowTabs();
     setOpenTabs(tabs);
   };
@@ -1495,6 +1507,7 @@ export function ExtensionTabApp() {
                 Spaces ({organizationSpaces.length})
               </span>
               <div className="flex items-center gap-1">
+                {!isWeb && (
                 <button
                   type="button"
                   data-testid="sidebar-import-bookmarks-button"
@@ -1504,6 +1517,7 @@ export function ExtensionTabApp() {
                 >
                   <Bookmark className="h-3.5 w-3.5" />
                 </button>
+                )}
                 <button
                   type="button"
                   onClick={openCreateSpace}
@@ -1731,6 +1745,7 @@ export function ExtensionTabApp() {
               <span className="text-[10px] font-semibold text-indigo-400/80 uppercase">Graph</span>
             </button>
 
+            {!isWeb && (
             <button
               type="button"
               onClick={() => {
@@ -1753,6 +1768,7 @@ export function ExtensionTabApp() {
                 {openTabs.length}
               </span>
             </button>
+            )}
 
             <button
               type="button"
@@ -1912,6 +1928,7 @@ export function ExtensionTabApp() {
               duplicateCount={duplicateCount}
               onOpenDuplicateCleaner={() => setIsDuplicateCleanerOpen(true)}
             >
+              {!isWeb && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -1926,8 +1943,9 @@ export function ExtensionTabApp() {
                 <FolderPlus className="h-3.5 w-3.5 mr-1 text-primary" />
                 Save Session
               </Button>
+              )}
 
-              {selectedTabIds.length > 0 && (
+              {!isWeb && selectedTabIds.length > 0 && (
                 <Button
                   size="sm"
                   onClick={handleSaveSelectedTabs}
@@ -1938,6 +1956,7 @@ export function ExtensionTabApp() {
                 </Button>
               )}
 
+              {!isWeb && (
               <Button
                 size="sm"
                 variant="ghost"
@@ -1952,12 +1971,14 @@ export function ExtensionTabApp() {
                 <Layers className="h-3.5 w-3.5" />
                 Tabs ({openTabs.length})
               </Button>
+              )}
             </TopBar>
 
             <div className="flex flex-1 min-h-0 overflow-hidden">
               {/* Center Saved Area */}
               <div className="flex-1 overflow-y-auto p-4 md:p-6 min-w-0 space-y-4">
                 {/* 2. Persistent Save Session Bar */}
+                {!isWeb && (
                 <SaveSessionBar
                   openTabs={openTabs}
                   savedUrlStats={workspaceUrlStats}
@@ -1971,6 +1992,7 @@ export function ExtensionTabApp() {
                   onRestoreLastSession={handleRestoreLastSession}
                   isSaving={isSavingTabs}
                 />
+                )}
 
                 {/* Active Collection Filter Banner */}
                 {selectedFilteredCollection && (
@@ -2060,7 +2082,7 @@ export function ExtensionTabApp() {
               </div>
 
               {/* Floating Vertical Open Tabs Staging Panel on Right */}
-              {isOpenTabsPanelOpen && (
+              {!isWeb && isOpenTabsPanelOpen && (
                 <>
                   <div
                     onClick={() => setIsOpenTabsPanelOpen(false)}
@@ -2197,7 +2219,7 @@ export function ExtensionTabApp() {
         )}
 
         {/* VIEW: OPEN TABS */}
-        {activePage === "open-tabs" && (
+        {!isWeb && activePage === "open-tabs" && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 max-w-5xl mx-auto w-full">
             {/* Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
@@ -2241,6 +2263,7 @@ export function ExtensionTabApp() {
             </div>
 
             {/* Save Session Bar */}
+            {!isWeb && (
             <SaveSessionBar
               openTabs={openTabs}
               savedUrlStats={workspaceUrlStats}
@@ -2254,6 +2277,7 @@ export function ExtensionTabApp() {
               onRestoreLastSession={handleRestoreLastSession}
               isSaving={isSavingTabs}
             />
+            )}
 
             {/* Destination Selection Bar for saving selected tabs */}
             <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-border bg-card/60 p-3 sm:p-4 text-xs">
@@ -2364,7 +2388,7 @@ export function ExtensionTabApp() {
       </main>
 
       {/* Save Session Dialog */}
-      <Dialog open={isSessionDialogOpen} onOpenChange={setIsSessionDialogOpen}>
+      <Dialog open={!isWeb && isSessionDialogOpen} onOpenChange={setIsSessionDialogOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-base font-semibold flex items-center gap-2">
@@ -2574,7 +2598,7 @@ export function ExtensionTabApp() {
         onOpenItem={(url) => window.open(url, "_blank", "noopener,noreferrer")}
         onNavigate={(path) => {
           if (path.includes("settings")) setActivePage("settings");
-          else if (path.includes("open-tabs")) setActivePage("open-tabs");
+          else if (path.includes("open-tabs")) setActivePage(isWeb ? "dashboard" : "open-tabs");
           else if (path.includes("workspace")) setActivePage("workspace");
           else if (path.includes("trash")) setActivePage("trash");
           else setActivePage("dashboard");
@@ -2584,7 +2608,7 @@ export function ExtensionTabApp() {
           setActiveFilter("all");
           setSelectedCollectionFilterId(null);
         }}
-        onImportBookmarks={() => setIsImportBookmarksOpen(true)}
+        onImportBookmarks={isWeb ? undefined : () => setIsImportBookmarksOpen(true)}
         onExportMarkdown={() => {
           if (!activeSpace || !data) return;
           const md = spaceToMarkdown(activeSpace, data.collections);
