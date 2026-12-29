@@ -5,8 +5,10 @@
 # ~/Library/Application Support/LetsMarkNow/extension, creates a
 # LetsMarkNow.app launcher in ~/Applications that starts the browser with
 # the extension loaded, and launches it once. No extension-page clicks:
-# the launcher uses --load-extension (plus the Chrome 137+ restore flag
-# below) with a dedicated LetsMarkNow browser profile, so it works even
+# the launcher runs launch.py, which loads the extension through
+# Chrome's DevTools Protocol (Extensions.loadUnpacked, needed since
+# Chrome 137+ ignores --load-extension) in a dedicated LetsMarkNow
+# browser profile, so it works even
 # if Chrome is already running. Sign in once
 # in that window. Pinning the icon cannot be forced.
 #
@@ -29,6 +31,9 @@ INSTALL_DIR="${HOME}/Library/Application Support/LetsMarkNow/extension"
 PROFILE_DIR="${HOME}/Library/Application Support/LetsMarkNow/profile"
 WEB_APP_URL="https://letsmarknow.riseup-asia.co/web/app"
 LOG_FILE="${HOME}/Library/Application Support/LetsMarkNow/launch.log"
+BASE_DIR="${HOME}/Library/Application Support/LetsMarkNow"
+LAUNCHER_FILE="${BASE_DIR}/launch.py"
+LAUNCHER_URL="https://raw.githubusercontent.com/${REPO}/main/installer/launch.py"
 # Chrome 137+ removed the --load-extension command-line switch from
 # branded Chrome; this flag restores it. Harmless on older Chrome and
 # on Chromium/Edge/Brave builds that never removed it.
@@ -141,14 +146,47 @@ write_launch_log() {
     printf 'Browser version: %s\n' "$version"
     printf 'Extension folder: %s\n' "$INSTALL_DIR"
     printf 'Profile folder: %s\n' "$PROFILE_DIR"
-    printf 'Launch command: open -na "%s" --args %s --load-extension="%s" --user-data-dir="%s" --no-first-run --no-default-browser-check "%s"\n' \
-      "$app" "$LOAD_EXTENSION_FLAG" "$INSTALL_DIR" "$PROFILE_DIR" "$START_URL"
+    printf 'Launch command: python3 "%s" --browser-cmd "/Applications/%s.app/Contents/MacOS/%s" --extension-dir "%s" --profile-dir "%s" --start-url %s --log-file "%s"\n' \
+      "$LAUNCHER_FILE" "$app" "$app" "$INSTALL_DIR" "$PROFILE_DIR" "$START_URL" "$LOG_FILE"
   } > "$LOG_FILE"
   say "Browser version: ${version}"
 }
 
-create_launcher() {
+install_launcher() {
+  # Copy the CDP launcher wrapper next to the extension/profile. When
+  # this installer itself was piped from GitHub (curl | bash) there is
+  # no local file, so download the wrapper from the same repo.
+  mkdir -p "$BASE_DIR"
+  local script_dir=""
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  fi
+  if [ -n "$script_dir" ] && [ -f "${script_dir}/launch.py" ]; then
+    cp "${script_dir}/launch.py" "$LAUNCHER_FILE"
+  else
+    local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+    if [ -n "$token" ]; then
+      curl -fL -H "Authorization: Bearer ${token}" -o "$LAUNCHER_FILE" "$LAUNCHER_URL"
+    else
+      curl -fL -o "$LAUNCHER_FILE" "$LAUNCHER_URL"
+    fi
+  fi
+  chmod +x "$LAUNCHER_FILE"
+  say "Launcher installed: ${LAUNCHER_FILE}"
+}
+
+browser_exe() {
   local app="$1"
+  if [ -x "/Applications/${app}.app/Contents/MacOS/${app}" ]; then
+    echo "/Applications/${app}.app/Contents/MacOS/${app}"
+  else
+    echo "${HOME}/Applications/${app}.app/Contents/MacOS/${app}"
+  fi
+}
+
+create_launcher() {
+  local app="$1" browser="$2" exe
+  exe="$(browser_exe "$app")"
   local app_dir="${HOME}/Applications/LetsMarkNow.app"
   mkdir -p "${app_dir}/Contents/MacOS" "$PROFILE_DIR"
   cat > "${app_dir}/Contents/Info.plist" <<'EOF'
@@ -167,7 +205,7 @@ create_launcher() {
 EOF
   cat > "${app_dir}/Contents/MacOS/LetsMarkNow" <<EOF
 #!/bin/bash
-exec open -na "${app}" --args ${LOAD_EXTENSION_FLAG} --load-extension="${INSTALL_DIR}" --user-data-dir="${PROFILE_DIR}" --no-first-run --no-default-browser-check "${START_URL}"
+exec /usr/bin/python3 "${LAUNCHER_FILE}" --browser-cmd "${exe}" --browser-name ${browser} --extension-dir "${INSTALL_DIR}" --profile-dir "${PROFILE_DIR}" --start-url ${START_URL} --log-file "${LOG_FILE}"
 EOF
   chmod +x "${app_dir}/Contents/MacOS/LetsMarkNow"
   say "Launcher created: ~/Applications/LetsMarkNow.app"
@@ -229,7 +267,8 @@ main() {
   say "LetsMarkNow extension extracted to:"
   say "  ${INSTALL_DIR}"
   if [ -n "$browser" ]; then
-    create_launcher "$(app_name "$browser")"
+    install_launcher
+    create_launcher "$(app_name "$browser")" "$browser"
     write_launch_log "$browser"
     say ""
     say "Done. LetsMarkNow opens in its own browser window with the"
