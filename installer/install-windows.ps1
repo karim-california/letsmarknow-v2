@@ -4,8 +4,9 @@
 # %LOCALAPPDATA%\LetsMarkNow\extension, creates LetsMarkNow shortcuts
 # (Desktop + Start Menu) that start the browser with the extension
 # loaded, and launches it once. No extension-page clicks: the shortcut
-# uses --load-extension (plus the Chrome 137+ restore flag below) with a
-# dedicated LetsMarkNow browser profile, so
+# runs launch-windows.ps1, which loads the extension through Chrome's
+# DevTools Protocol (Extensions.loadUnpacked, needed since Chrome 137+
+# ignores --load-extension) in a dedicated LetsMarkNow browser profile, so
 # it works even if Chrome is already running. Sign in once in that
 # window. Pinning the extension icon cannot be forced.
 #
@@ -36,6 +37,9 @@ $InstallDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\extension"
 $ProfileDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow\profile"
 $WebAppUrl = "https://letsmarknow.riseup-asia.co/web/app"
 $LogFile = Join-Path $env:LOCALAPPDATA "LetsMarkNow\launch.log"
+$BaseDir = Join-Path $env:LOCALAPPDATA "LetsMarkNow"
+$LauncherFile = Join-Path $BaseDir "launch-windows.ps1"
+$LauncherUrl = "https://raw.githubusercontent.com/$Repo/main/installer/launch-windows.ps1"
 # Chrome 137+ removed the --load-extension command-line switch from
 # branded Chrome; this flag restores it. Harmless on older Chrome and
 # on Chromium/Edge/Brave builds that never removed it.
@@ -139,11 +143,33 @@ function Write-Policy {
     Write-Host "Restart the browser and check chrome://policy."
 }
 
+function Install-Launcher {
+    # Copy the CDP launcher wrapper next to the extension/profile.
+    # When this installer itself was piped from GitHub (irm | iex) there
+    # is no local file, so download the wrapper from the same repo.
+    if (-not (Test-Path $BaseDir)) { New-Item -ItemType Directory -Path $BaseDir -Force | Out-Null }
+    $local = $null
+    if ($PSCommandPath) {
+        $candidate = Join-Path (Split-Path $PSCommandPath -Parent) "launch-windows.ps1"
+        if (Test-Path $candidate) { $local = $candidate }
+    }
+    if ($local) {
+        Copy-Item $local $LauncherFile -Force
+    } else {
+        $headers = @{ "User-Agent" = "LetsMarkNow-Installer" }
+        $token = $env:GITHUB_TOKEN
+        if (-not $token) { $token = $env:GH_TOKEN }
+        if ($token) { $headers["Authorization"] = "Bearer $token" }
+        Invoke-WebRequest -Uri $LauncherUrl -OutFile $LauncherFile -Headers $headers -UseBasicParsing
+    }
+    Write-Host "Launcher installed: $LauncherFile"
+}
+
 function New-LetsMarkNowShortcuts {
     param([string]$Exe, [string]$Name)
     if (-not (Test-Path $ProfileDir)) { New-Item -ItemType Directory -Path $ProfileDir -Force | Out-Null }
     $startUrl = Get-StartUrl $Name
-    $arguments = "$LoadExtensionFlag --load-extension=`"$InstallDir`" --user-data-dir=`"$ProfileDir`" --no-first-run --no-default-browser-check $startUrl"
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$LauncherFile`" -BrowserExe `"$Exe`" -BrowserName $Name -ExtensionDir `"$InstallDir`" -ProfileDir `"$ProfileDir`" -StartUrl $startUrl -LogFile `"$LogFile`""
     $shell = New-Object -ComObject WScript.Shell
     $targets = @(
         (Join-Path ([Environment]::GetFolderPath("Desktop")) "LetsMarkNow.lnk"),
@@ -151,9 +177,10 @@ function New-LetsMarkNowShortcuts {
     )
     foreach ($linkPath in $targets) {
         $shortcut = $shell.CreateShortcut($linkPath)
-        $shortcut.TargetPath = $Exe
+        $shortcut.TargetPath = "powershell.exe"
         $shortcut.Arguments = $arguments
-        $shortcut.WorkingDirectory = Split-Path $Exe -Parent
+        $shortcut.WorkingDirectory = $BaseDir
+        $shortcut.IconLocation = "$Exe,0"
         $shortcut.Description = "LetsMarkNow extension"
         $shortcut.Save()
         Write-Host "Shortcut created: $linkPath"
@@ -176,7 +203,7 @@ function Write-LaunchLog {
         "Browser version: $version",
         "Extension folder: $InstallDir",
         "Profile folder: $ProfileDir",
-        "Launch command: `"$Exe`" $Arguments"
+        "Launch command: powershell.exe $Arguments"
     )
     $logDir = Split-Path $LogFile -Parent
     if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
@@ -251,6 +278,7 @@ Write-Host ""
 Write-Host "LetsMarkNow extension extracted to:"
 Write-Host "  $InstallDir"
 if ($found.Exe) {
+    Install-Launcher
     $launchArgs = New-LetsMarkNowShortcuts $found.Exe $found.Name
     $browserVersion = Write-LaunchLog $found.Exe $found.Name $launchArgs
     Write-Host "Browser version: $browserVersion"
@@ -264,7 +292,7 @@ if ($found.Exe) {
     Write-Host "  $LogFile"
     if (-not $NoOpen) {
         Write-Host "Launching LetsMarkNow..."
-        Start-Process -FilePath $found.Exe -ArgumentList $launchArgs
+        Start-Process -FilePath "powershell.exe" -ArgumentList $launchArgs -WindowStyle Hidden
     }
 } else {
     Write-Host "No browser found; install Chrome/Chromium/Edge/Brave, then re-run."

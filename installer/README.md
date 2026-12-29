@@ -58,14 +58,25 @@ double-click it (right-click → Open the first time if Gatekeeper asks).
    app menu + Desktop on Ubuntu, `~/Applications/LetsMarkNow.app` on
    macOS) and launches it once.
 
-That is all. **No extension-page clicks.** The launcher starts the
-browser with the extension already loaded (`--load-extension`) in a
-dedicated LetsMarkNow browser profile and opens the browser new-tab
-page, which the extension overrides — so you land in the extension
-view itself, not the web app. It works even if Chrome is already
-running. Sign in once in that window; next time just use the
-LetsMarkNow shortcut/app. The web app stays available separately at
-<https://letsmarknow.riseup-asia.co/web/app>.
+That is all. **No extension-page clicks.** The launcher
+(`launch-windows.ps1` on Windows, `launch.py` on Ubuntu/macOS, copied
+next to the extension by the installer) starts the browser in a
+dedicated LetsMarkNow profile and loads the extension through
+Chrome's DevTools Protocol (`Extensions.loadUnpacked` with
+`--enable-unsafe-extension-debugging`). This is needed because
+Chrome 137+ ignores `--load-extension` in branded Chrome and the
+restore flag is gone/ineffective by Chrome 146. It then opens the
+browser new-tab page, which the extension overrides — so you land in
+the extension view itself, not the web app. It works even if Chrome
+is already running. Sign in once in that window; next time just use
+the LetsMarkNow shortcut/app. The web app stays available separately
+at <https://letsmarknow.riseup-asia.co/web/app>.
+
+The launcher stays resident (hidden) while that browser window is
+open, because Chrome exits if the DevTools pipe closes. If the
+extension does not appear, `launch.log` next to the profile folder
+records the browser version, the exact launch command, and the
+load result — send that file to support.
 
 Honest limits, plainly:
 

@@ -4,9 +4,10 @@
 # Downloads the latest extension zip from GitHub Releases, extracts it to
 # ~/.local/share/letsmarknow/extension, creates a "LetsMarkNow" launcher
 # (app menu + Desktop) that starts the browser with the extension loaded,
-# and launches it once. No extension-page clicks: the launcher uses
-# --load-extension (plus the Chrome 137+ restore flag below) with a
-# dedicated LetsMarkNow browser profile, so it
+# and launches it once. No extension-page clicks: the launcher runs
+# launch.py, which loads the extension through Chrome's DevTools
+# Protocol (Extensions.loadUnpacked, needed since Chrome 137+ ignores
+# --load-extension) in a dedicated LetsMarkNow browser profile, so it
 # works even if Chrome is already running. Sign in once in that window.
 # Pinning the extension icon cannot be forced; pin it once if you want.
 #
@@ -28,6 +29,9 @@ INSTALL_DIR="${HOME}/.local/share/letsmarknow/extension"
 PROFILE_DIR="${HOME}/.local/share/letsmarknow/profile"
 WEB_APP_URL="https://letsmarknow.riseup-asia.co/web/app"
 LOG_FILE="${HOME}/.local/share/letsmarknow/launch.log"
+BASE_DIR="${HOME}/.local/share/letsmarknow"
+LAUNCHER_FILE="${BASE_DIR}/launch.py"
+LAUNCHER_URL="https://raw.githubusercontent.com/${REPO}/main/installer/launch.py"
 # Chrome 137+ removed the --load-extension command-line switch from
 # branded Chrome; this flag restores it. Harmless on older Chrome and
 # on Chromium/Edge/Brave builds that never removed it.
@@ -155,14 +159,41 @@ write_launch_log() {
     printf 'Browser version: %s\n' "$version"
     printf 'Extension folder: %s\n' "$INSTALL_DIR"
     printf 'Profile folder: %s\n' "$PROFILE_DIR"
-    printf 'Launch command: %s %s --load-extension=%s --user-data-dir=%s --no-first-run --no-default-browser-check %s\n' \
-      "$cmd" "$LOAD_EXTENSION_FLAG" "$INSTALL_DIR" "$PROFILE_DIR" "$START_URL"
+    printf 'Launch command: python3 %s --browser-cmd %s --extension-dir %s --profile-dir %s --start-url %s --log-file %s\n' \
+      "$LAUNCHER_FILE" "$cmd" "$INSTALL_DIR" "$PROFILE_DIR" "$START_URL" "$LOG_FILE"
   } > "$LOG_FILE"
   say "Browser version: ${version}"
 }
 
+install_launcher() {
+  # Copy the CDP launcher wrapper next to the extension/profile. When
+  # this installer itself was piped from GitHub (curl | bash) there is
+  # no local file, so download the wrapper from the same repo.
+  mkdir -p "$BASE_DIR"
+  local script_dir=""
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  fi
+  if [ -n "$script_dir" ] && [ -f "${script_dir}/launch.py" ]; then
+    cp "${script_dir}/launch.py" "$LAUNCHER_FILE"
+  else
+    local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+    if command -v curl >/dev/null 2>&1; then
+      if [ -n "$token" ]; then
+        curl -fL -H "Authorization: Bearer ${token}" -o "$LAUNCHER_FILE" "$LAUNCHER_URL"
+      else
+        curl -fL -o "$LAUNCHER_FILE" "$LAUNCHER_URL"
+      fi
+    else
+      wget -O "$LAUNCHER_FILE" "$LAUNCHER_URL"
+    fi
+  fi
+  chmod +x "$LAUNCHER_FILE"
+  say "Launcher installed: ${LAUNCHER_FILE}"
+}
+
 create_launcher() {
-  local cmd="$1"
+  local cmd="$1" browser="$2"
   local apps_dir="${HOME}/.local/share/applications"
   mkdir -p "$apps_dir" "$PROFILE_DIR"
   local desktop_file="${apps_dir}/letsmarknow.desktop"
@@ -171,7 +202,7 @@ create_launcher() {
 Type=Application
 Name=LetsMarkNow
 Comment=LetsMarkNow extension
-Exec=${cmd} ${LOAD_EXTENSION_FLAG} --load-extension=${INSTALL_DIR} --user-data-dir=${PROFILE_DIR} --no-first-run --no-default-browser-check ${START_URL}
+Exec=python3 "${LAUNCHER_FILE}" --browser-cmd "${cmd}" --browser-name ${browser} --extension-dir "${INSTALL_DIR}" --profile-dir "${PROFILE_DIR}" --start-url ${START_URL} --log-file "${LOG_FILE}"
 Terminal=false
 Categories=Network;WebBrowser;
 StartupNotify=true
@@ -185,10 +216,12 @@ EOF
 }
 
 launch_now() {
-  local cmd="$1"
+  local cmd="$1" browser="$2"
   mkdir -p "$PROFILE_DIR"
   say "Launching LetsMarkNow with the extension loaded..."
-  nohup "$cmd" "$LOAD_EXTENSION_FLAG" --load-extension="$INSTALL_DIR" --user-data-dir="$PROFILE_DIR" --no-first-run --no-default-browser-check "$START_URL" >/dev/null 2>&1 &
+  nohup python3 "$LAUNCHER_FILE" --browser-cmd "$cmd" --browser-name "$browser" \
+    --extension-dir "$INSTALL_DIR" --profile-dir "$PROFILE_DIR" \
+    --start-url "$START_URL" --log-file "$LOG_FILE" >/dev/null 2>&1 &
 }
 
 main() {
@@ -258,7 +291,8 @@ main() {
     local cmd
     cmd="$(browser_cmd "$browser")"
     if [ -n "$cmd" ]; then
-      create_launcher "$cmd"
+      install_launcher
+      create_launcher "$cmd" "$browser"
       write_launch_log "$cmd" "$browser"
       say ""
       say "Done. LetsMarkNow opens in its own browser window with the"
@@ -269,7 +303,7 @@ main() {
       say "If the extension does not appear, send us this log file:"
       say "  ${LOG_FILE}"
       if [ "$OPEN_BROWSER" -eq 1 ]; then
-        launch_now "$cmd"
+        launch_now "$cmd" "$browser"
       fi
     else
       say "Browser command not found; manual fallback: load ${INSTALL_DIR} as unpacked."
