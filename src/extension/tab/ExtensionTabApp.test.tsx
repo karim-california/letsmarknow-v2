@@ -725,5 +725,19 @@ describe("ExtensionTabApp", () => {
       expect(screen.getAllByText("🚀")[0]).toBeInTheDocument();
     });
   });
-});
 
+  it("web surface renders same dashboard without Chrome tab features", async () => {
+    render(<ExtensionTabApp surface="web" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("extension-tab-app")).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText("Design Systems")[0]).toBeInTheDocument();
+    expect(screen.queryByTestId("nav-open-tabs-button")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("topbar-save-session-button")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("toggle-docked-tabs-button")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-import-bookmarks-button")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open Browser Tabs")).not.toBeInTheDocument();
+  });
+});

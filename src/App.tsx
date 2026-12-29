@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -10,7 +10,8 @@ import { PopupApp } from "./extension/popup/PopupApp";
 import { SidePanelApp } from "./extension/sidepanel/SidePanelApp";
 import { OptionsApp } from "./extension/options/OptionsApp";
 
-// Web App Surfaces (Secondary: portal, billing, public sharing, fallback mounted at "/web")
+// Web App Surfaces (portal, billing, public sharing mounted at "/web";
+// /web/app renders the SAME ExtensionTabApp dashboard as the extension)
 import LandingPage from "./web/pages/LandingPage";
 import DownloadPage from "./web/pages/DownloadPage";
 import LoginPage from "./web/pages/LoginPage";
@@ -23,10 +24,20 @@ import ImportExportPage from "./web/pages/ImportExportPage";
 import PublicShareViewerPage from "./web/pages/PublicShareViewerPage";
 import InviteAcceptancePage from "./web/pages/InviteAcceptancePage";
 import HelpPage from "./web/pages/HelpPage";
-import WebOrganizerFallback from "./web/pages/WebOrganizerFallback";
 import NotFound from "./web/pages/NotFound";
+import { useAuth } from "@/lib/authStore";
 
 const queryClient = new QueryClient();
+
+
+/** /web/app: same UI as the extension new-tab, web surface (no Chrome tabs). */
+function WebAppDashboard() {
+  const { session } = useAuth();
+  if (!session) {
+    return <Navigate to="/web/login" replace />;
+  }
+  return <ExtensionTabApp surface="web" />;
+}
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
@@ -61,7 +72,7 @@ const App = () => (
           <Route path="/web/share/:shareId" element={<PublicShareViewerPage />} />
           <Route path="/web/invite/:inviteId" element={<InviteAcceptancePage />} />
           <Route path="/web/help" element={<HelpPage />} />
-          <Route path="/web/app" element={<WebOrganizerFallback />} />
+          <Route path="/web/app" element={<WebAppDashboard />} />
 
           {/* Catch-all */}
           <Route path="*" element={<NotFound />} />
